@@ -44,8 +44,8 @@ git clone <repo-url> ~/loop_engine
 cd ~/loop_engine
 
 # 2. 安装：生成 shim（~/.local/bin/loop_engine，指向当前代码目录）
-#    + 5 个 skill + maker/checker 子代理定义 + 数据目录（~/.qoder/loop_engine）
-#    数据目录与后端无关；skill/子代理落在哪个目录由 agent 后端决定。
+#    + 5 个 skill + 数据目录（~/.qoder/loop_engine）
+#    数据目录与后端无关；skill 落在哪个目录由 agent 后端决定。
 #    这条命令装的是默认的 qodercli 后端，pi 见下一节
 python3 __main__.py self-install
 
@@ -64,8 +64,6 @@ Skill-prd-to-spec   OK       /Users/.../prd-to-spec/SKILL.md
 Skill-grill-me      OK       /Users/.../grill-me/SKILL.md
 Skill-requirement-register OK  /Users/.../requirement-register/SKILL.md
 Skill-manual-loop   OK       /Users/.../manual-loop/SKILL.md（手动调试：先 manual-begin 持锁）
-Agent-checker       OK       /Users/.../.qoder/agents/checker.md
-Agent-maker         OK       /Users/.../.qoder/agents/maker.md
 Data dir            OK       /Users/.../.qoder/loop_engine
 Registry            OK       0 requirement(s) registered
 Tests               OK       640 passed, 1 skipped in 54.35s
@@ -73,7 +71,7 @@ Tests               OK       640 passed, 1 skipped in 54.35s
 System ready.
 ```
 
-> 上面是**默认 qodercli 后端**下的样子。pi 后端下所有 `Skill-*` / `Agent-*` 行会指向 `~/.pi/agent/...`
+> 上面是**默认 qodercli 后端**下的样子。pi 后端下所有 `Skill-*` 行会指向 `~/.pi/agent/...`
 > （路径不对就是 env 没带在命令前面），`Data dir` 那行不变——它不跟着后端走。`Tests` 那行随测试增删浮动。
 
 ### 换到 pi 后端安装
@@ -90,19 +88,18 @@ pi --list-models
 #    没有它，循环步骤带的 minimal_mcp.json 没人解析，codegraph 进不了会话。
 pi install npm:pi-mcp-adapter        # 效果 = 往 ~/.pi/agent/settings.json 的 packages 数组加一行
 
-# 3. 带 env 安装：5 个 skill → ~/.pi/agent/skills/，maker/checker → ~/.pi/agent/agents/
-#    （qodercli 下是 ~/.qoder/{skills,agents}；pi 也扫共享的 ~/.agents/skills，我们刻意不往那里装）
+# 3. 带 env 安装：5 个 skill → ~/.pi/agent/skills/
+#    （qodercli 下是 ~/.qoder/skills；pi 也扫共享的 ~/.agents/skills，我们刻意不往那里装）
 LOOP_ENGINE_AGENT_CLI=pi python3 __main__.py self-install
 LOOP_ENGINE_AGENT_CLI=pi loop_engine self-check
-#    self-check 的 Skill-* / Agent-* 行应指向 ~/.pi/agent/...；指向 ~/.qoder/... 就是 env 没带上
+#    self-check 的 Skill-* 行应指向 ~/.pi/agent/...；指向 ~/.qoder/... 就是 env 没带上
 
 # 4. 数据目录不随后端变：仍是 ~/.qoder/loop_engine（registry / runs / pending / audit.log /
 #    sessions / 本机 agent_models.json）。换后端不需要搬状态。
 ```
 
-`pi-subagents` 是**可选**的：它提供 `~/.pi/agent/agents/**/*.md` 的递归读取，而循环的 MAKER/CHECKER
-步骤从不派发子代理（就是「普通会话 + 引擎拼的 system prompt」），所以不装不影响链路。装上也不代表
-maker/checker 能直接用——见「Agent 后端与资产目录」里 frontmatter 不兼容那条。
+`pi-subagents` **不需要**：循环的 MAKER/CHECKER 步骤从不派发子代理（就是「普通会话 + 引擎拼的
+system prompt」），仓库也不再附带子代理定义。
 
 **必须带 env 的四个入口**（缺一个就是「半台机器在跑 pi」）：
 
@@ -140,7 +137,7 @@ LOOP_ENGINE_PI_E2E=1 python3 -m pytest -s tests/test_pi_e2e.py
 
 显式 opt-in，默认不跑（普通 CI 里真假执行不混）。其中进程所有权相关用例依赖 BSD `ps`，只在 macOS 运行（Linux CI 会 skip）。harness 自己建隔离树：`HOME` / XDG /
 `PI_CODING_AGENT_DIR` / `LOOP_ENGINE_DATA_DIR` / `MAVEN_*` / `GIT_CONFIG_*` 全部指进临时目录，
-`skills/` 与 `agents/` 从仓库拷进去；凭证只把 `auth.json` **符号链接**过去、型号目录按文件复制，
+`skills/` 从仓库拷进去；凭证只把 `auth.json` **符号链接**过去、型号目录按文件复制，
 全程不读不打印内容。找不到 pi 可执行文件或 MCP 适配包时判 **blocked 并说明原因**，不算通过也不算失败。
 可选覆盖：`LOOP_ENGINE_PI_E2E_NATIVE_BIN`、`LOOP_ENGINE_PI_E2E_ADAPTER`。整体预算约 59 分钟。
 
@@ -1048,9 +1045,6 @@ v1 支持文本、图文混排中的文字与图片、独立图片、文件；�
 ├── __main__.py                 # Python -m 入口
 ├── pyproject.toml              # 构建配置
 ├── README.md                   # 使用指南
-├── agents/                     # 子代理定义源（self-install 拷到后端 agents 目录）
-│   ├── maker.md                # 代码生成：TDD/SDD，按 loop-maker-workflow
-│   └── checker.md              # spec↔plan↔code 一致性校验，不改文件
 ├── wecom_server/               # 共享聊天核心（飞书 / aibot 共用）
 │   ├── router.py               # 意图分类 + JSON 动作分发 + spec 管理（平台无关）
 │   ├── wecom_api.py            # WeCom 风格 markdown 清洗 / 分段 / 颜色辅助
@@ -1107,20 +1101,18 @@ v1 支持文本、图文混排中的文字与图片、独立图片、文件；�
 └── manual-loop/                # 手动循环执行（手动调试，需先持锁）
 
 ~/.local/bin/loop_engine        # 命令行 shim
-~/.qoder/agents/{maker,checker}.md   # 子代理定义（self-install 从仓库 agents/ 拷来）
 
-# 以上两个目录（skills / agents）跟着后端走：pi 下同一批文件落在
-# ~/.pi/agent/skills/ 与 ~/.pi/agent/agents/。数据目录不跟着走。
+# skills 目录跟着后端走：pi 下同一批文件落在 ~/.pi/agent/skills/。数据目录不跟着走。
 ```
 
 ### Agent 后端与资产目录
 
 循环每一步由 `agent_cli` 拉起一个非交互 agent 会话。不同后端的**启动参数**和**资产目录**记在同一张档案表 `agent_cli._BACKENDS` 里，由环境变量 `LOOP_ENGINE_AGENT_CLI` 选择（默认 `qodercli`）；`self-install` / `self-check` 只查这张表，不再各自拼 `~/.qoder/...`。
 
-| 后端 | skills 目录 | 子代理目录 | 会话目录 | argv 构造 |
-|---|---|---|---|---|
-| `qodercli`（默认） | `~/.qoder/skills/` | `~/.qoder/agents/` | `~/.qoder/projects/` | 已实现 |
-| `pi` | `~/.pi/agent/skills/` | `~/.pi/agent/agents/` | `~/.pi/agent/sessions/` | 已实现（flag 集为本机实测） |
+| 后端 | skills 目录 | 会话目录 | argv 构造 |
+|---|---|---|---|
+| `qodercli`（默认） | `~/.qoder/skills/` | `~/.qoder/projects/` | 已实现 |
+| `pi` | `~/.pi/agent/skills/` | `~/.pi/agent/sessions/` | 已实现（flag 集为本机实测） |
 
 - **会话清理不按当前后端过滤**：`agent_cli.session_dirs()` 返回**所有**后端的会话存储，
   `loop_engine session-clean` 逐个扫（pi 的文件名是 `<cwd-slug>/<ISO>_<sid>.jsonl`，与 qodercli 的
@@ -1135,14 +1127,13 @@ v1 支持文本、图文混排中的文字与图片、独立图片、文件；�
   与 Windows 侧的 `C:\Users\<name>\.qoder` 是两份互不可见的状态；想共用就把 env 指到同一个可访问路径
 - **pi 的启动参数与 qodercli 有四处结构性差异**（`_pi_cmd` 逐条实测）：① 没有 `--cwd`，工作目录就是子进程的 OS cwd（`scheduler` 已经 `cwd=root`）；② 没有逐工具确认，`-p` 下 bash/edit 直接执行，所以也不需要 `--dangerously-skip-permissions` 的对应物——代价是**没有沙箱**，唯一收敛手段是 `--tools` 白名单（默认放行 `read,grep,find,ls,bash,edit,write,mcp`，把 `subagent`/`web_search` 这类扩展工具挡在外面；MCP 走适配器的单个 `mcp` 元工具，白名单里必须写 `mcp` 而不是 `codegraph_*`）；③ `--session-id` 是「没有就创建」，因此不需要 qodercli 那套磁盘探测 + `--resume` 二段式；④ 没有 `--strict-mcp-config` 的对应物，`--mcp-config` 只替换 pi-global 那一层，`~/.config/mcp/mcp.json`、`~/.agents/mcp.json`、`<cwd>/.mcp.json`、`<cwd>/.pi/mcp.json` 仍会合并进来；`PI_MCP_CONFIG_MODE=exclusive` 看着像答案但实测会让 `--mcp-config` 一起失效（0 servers），故**不使用**
 - **模型来源不同**：qodercli 读 `~/.qoder/settings.json` 的 `model.name`；pi 的默认模型在 `~/.pi/agent/settings.json` 的 `defaultProvider`/`defaultModel`，本机两者都没设 → pi 自行落到「首个配好鉴权的模型」（deepseek-v4-pro，非 flash）。`_pi_model()` 取不到就**不传** `--model`，不猜默认值。这一层是**后端默认**，在它之前还有一层按步骤的 `agent_models.json`（见「模型」小节）；实测续跑时显式带 `--model` 有效，所以「一个模块共用一段会话」与「每步不同模型」可以叠加。**上下文窗口则是 qodercli 专属维度**：pi 没有 `--context-window` 对应物（它的 `--no-context-files` 只是禁用 AGENTS.md/CLAUDE.md 发现，名字撞车），`pi` 段里填 context 会被忽略并 warn 一次，pi 的 argv 保持原样
-- **两个 pi 目录都是本机实测**（pi 0.85.1 + pi-subagents 0.66.0），不是抄文档：pi 同时扫 `~/.pi/agent/skills/` 与共享的 `~/.agents/skills/`，我们只往前者装，避免把 5 个 skill 混进用户自己的 skill 集；子代理是 pi-subagents 的概念（pi 核心没有），它递归读 `~/.pi/agent/agents/**/*.md`
-- **装过去 ≠ 能直接用**：`agents/*.md` 目前是 qodercli 的 frontmatter 格式（`tools: Read, Write, ...` + `mcpServers:`），pi-subagents 用同一套「YAML + 系统提示词」形状但字段名不同（`tools: read, grep, bash, mcp:<server>/<tool>`），未知 tool 名会被静默忽略 → 子代理拿到空工具集。在改写成 pi 格式之前，pi 侧的 maker/checker 只在交互式用法下有影响；循环的 MAKER/CHECKER 步骤从不派发子代理（就是「普通会话 + 引擎拼的 system prompt」），所以 spawn 路径不依赖这两个文件
+- **pi skills 目录是本机实测**（pi 0.85.1），不是抄文档：pi 同时扫 `~/.pi/agent/skills/` 与共享的 `~/.agents/skills/`，我们只往前者装，避免把 5 个 skill 混进用户自己的 skill 集
 - **后端名填错一律报错**：不在档案表里的值，spawn / self-install / self-check 三处都直接失败，不静默回落到 qodercli
 
 ### 关键设计决策
 
 - **调度器不 import 引擎核心模块**：只通过文件（`.loop/state.json`）和 CLI 子进程通信（`agent_cli.py` 是纯 argv 拼装的无状态叶子，不构成核心耦合）
-- **Agent 后端单点收口**：qodercli 专有知识——二进制定位、MCP 白名单 flag、从 `~/.qoder/settings.json` 取模型、会话 jsonl 落盘探测与 `--session-id`/`--resume` 二段式、启动噪声长什么样、skills/子代理装到哪——全部收敛在 `agent_cli` 一处（loop 步骤走 `build_cmd()`，企业微信问答走 `build_chat_cmd()` + `clean_reply()`，目录走 `asset_dirs()`）。`qodercli` 与 `pi` 两行都已有 builder；档案表里出现 `cmd: None` 的后端会在 spawn 时报错，**不静默回落**成 qodercli，以免误以为在测新后端。会话身份（`uuid5(root, module_key)`）、`cwd=root`（codegraph MCP 子进程继承 OS cwd）、步骤超时留在 `scheduler.py`——它们是循环策略而非 CLI 细节；`.loop/result.md` 与 `__JSON_ACTION__` 属 prompt 级契约，跨后端通用（pi 实测：result.md 单 JSON 对象一次通过，`__JSON_ACTION__` 能被现有正则解析，text/json 两种模式的 stdout 都没有 qodercli 那类启动噪声）。新增后端 = 档案表加一行 + 两个 builder 函数（pi 路线与调研见 `docs/AGENT_BACKEND.md`，内部文档、不随仓库分发）
+- **Agent 后端单点收口**：qodercli 专有知识——二进制定位、MCP 白名单 flag、从 `~/.qoder/settings.json` 取模型、会话 jsonl 落盘探测与 `--session-id`/`--resume` 二段式、启动噪声长什么样、skills 装到哪——全部收敛在 `agent_cli` 一处（loop 步骤走 `build_cmd()`，企业微信问答走 `build_chat_cmd()` + `clean_reply()`，目录走 `skills_dir()`）。`qodercli` 与 `pi` 两行都已有 builder；档案表里出现 `cmd: None` 的后端会在 spawn 时报错，**不静默回落**成 qodercli，以免误以为在测新后端。会话身份（`uuid5(root, module_key)`）、`cwd=root`（codegraph MCP 子进程继承 OS cwd）、步骤超时留在 `scheduler.py`——它们是循环策略而非 CLI 细节；`.loop/result.md` 与 `__JSON_ACTION__` 属 prompt 级契约，跨后端通用（pi 实测：result.md 单 JSON 对象一次通过，`__JSON_ACTION__` 能被现有正则解析，text/json 两种模式的 stdout 都没有 qodercli 那类启动噪声）。新增后端 = 档案表加一行 + 两个 builder 函数（pi 路线与调研见 `docs/AGENT_BACKEND.md`，内部文档、不随仓库分发）
 - **G 路径（聊天通道直接回复）同样在收口里**：`wecom_server/router.py` 的三处 spawn（需求归属分类、每轮问答、漏登记纠正）原先自己拼 qodercli argv、自己读 `~/.qoder/settings.json` 的模型、自己剥启动噪声，现已全部改走 `agent_cli`——router 里不再出现任何二进制名或模型来源。两条路径的契约差异记在 `agent_cli` 顶部：G 的 prompt 从 **stdin** 进、回复从 **stdout** 出，所以 chat argv 不带任何提示词参数。pi 的 chat `--tools` 比 loop 更窄（去掉 `mcp`：G 从 `state.json` 取答案，MCP 只会拖慢人在等的这条回复）。**审计钩子的投放**：qodercli 能按次收 `--settings` JSON，pi 的对应物（扩展侧事件 `tool_call`）只能来自**加载的扩展**，所以本仓库带了一个 ~47 行的适配器 `wecom_server/hooks/pi_audit_bridge.ts`——它把 pi 的工具事件映射成 `audit_hook.sh` 的 stdin 契约（`bash{command}` / `edit|write{path}` → `file_path`，按 `ctx.cwd` 绝对化并镜像 pi 的 `~` 展开，否则相对 `pending.json` 会漏过要求前导斜杠的 Guard 1），再 `spawnSync` 同一个 shell 钩子，rc==1 就把 stdout 当 block reason 回喂模型。**守卫逻辑只有一份**：改 `audit_hook.sh` 两个后端同时生效。`agent_cli.chat_audit_mode()` 报告投放方式——`"settings"` / `"extension"` / `""`，其中 `""`（后端不支持按值注入**或** `.ts` 没被打进包）才是审计链真的断了，router 首轮显式打一条 warning；扩展路径缺失时**不加** `-e`，因为 pi 对加载失败的扩展是 rc=1 硬失败，打包问题不该变成整个聊天问答不可用。**两个后端共有的孔洞**：Guard 2 只认 `tool=Edit`，G 若用 Write 整体覆盖 spec.md 就不会留快照（新建 spec.md 也因 `[ -f ]` 跳过），此时 `spec_result` 报不出变更规模、纠正循环也读不到东西。另：G 的模型回落值（原硬编码 `DeepSeek-V4-Flash`）一并去掉了——取不到就不传 `--model`，与 loop 同一口径
 - **MR 目标分支守卫（本机可选，随 --settings 注入）**：`router._audit_settings()` 在 G 会话的 `--settings` 里追加 `~/.qoder/hooks/mr-target-branch.sh` 的注册——Bash 两条条件（`glab mr create` / `git push -o merge_request.create` 必须显式带 target 且禁止 master/main）+ MCP 工具名 matcher（`mcp__gitlab__create/update_merge_request` 读 `tool_input.target_branch`，MCP 调用不经 Bash，Bash-only matcher 拦不到）。钩子文件不存在时静默跳过（非本机环境不阻断）；改维护规则只改那一个脚本，用户级 `~/.qoder/settings.json` 与 G 注入两处注册共用
 - **跨进程锁 = fcntl.flock 内核独占锁**：`.loop/lock` 文件永久保留（绝不 unlink），进程死亡内核自动释放锁，无需死 pid 回收；锁内容只作展示/审计

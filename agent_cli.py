@@ -417,11 +417,10 @@ def _pi_clean_reply(stdout):
 # qodercli" — a silently-falling-back spawn would report pi results that are
 # really qodercli's.
 #
-# Both pi directories are measured on this machine (pi 0.85.1 + pi-subagents
-# 0.66.0, 2026-09-08), not read out of docs. pi scans ~/.pi/agent/skills/ *and*
-# the shared ~/.agents/skills/; we install to the former so our 5 skills stay out
-# of the user's general skill set. Subagent profiles are a pi-subagents concept
-# (pi's core has none) and it reads ~/.pi/agent/agents/**/*.md recursively.
+# The pi skills directory is measured on this machine (pi 0.85.1, 2026-09-08),
+# not read out of docs. pi scans ~/.pi/agent/skills/ *and* the shared
+# ~/.agents/skills/; we install to the former so our 5 skills stay out of the
+# user's general skill set.
 #
 # For whoever extends pi: pi has no per-tool permission prompt at all — bash and
 # edit execute immediately in -p, so there is no --dangerously-skip-permissions
@@ -440,14 +439,12 @@ _BACKENDS = {
                  "clean": _qodercli_clean_reply,
                  "audit": "settings",
                  "skills": "~/.qoder/skills",
-                 "agents": "~/.qoder/agents",
                  "sessions": "~/.qoder/projects"},
     "pi": {"cmd": _pi_cmd,
            "chat": _pi_chat_cmd,
            "clean": _pi_clean_reply,
            "audit": "extension",
            "skills": "~/.pi/agent/skills",
-           "agents": "~/.pi/agent/agents",
            "sessions": "~/.pi/agent/sessions"},
 }
 
@@ -461,11 +458,8 @@ def _profile(name=None):
     return _BACKENDS[name]
 
 
-def asset_dirs():
-    """(skills_dir, agents_dir) for the selected backend."""
-    p = _profile()
-    return (os.path.expanduser(p["skills"]),
-            os.path.expanduser(p["agents"]))
+def skills_dir():
+    return os.path.expanduser(_profile()["skills"])
 
 
 def session_dirs():

@@ -1578,7 +1578,7 @@ def _llm_dispatch(message, registry, data_dir, user_id, session_key=None,
     else:
         _touch_recent(user_id, requirement)
         session_id, is_new = _get_session_id(user_id, session_focus)
-    prompt = _LLM_SYSTEM_PROMPT.replace("__SKILLS_DIR__", _agent_cli().asset_dirs()[0])
+    prompt = _LLM_SYSTEM_PROMPT.replace("__SKILLS_DIR__", _agent_cli().skills_dir())
     prompt = prompt.replace("__MESSAGE__", message, 1)
     # Shared fact layer: real-time state injected into every session so
     # answers never depend on which session the message landed in.

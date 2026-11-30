@@ -496,7 +496,7 @@ def test_chat_uses_backend_skills_without_rewriting_user_text(backend, monkeypat
     message = "查看 req __SKILLS_DIR__ __MESSAGE__"
     dispatch(message, [{"name": "req", "root": str(tmp_path)}], str(tmp_path), "u1")()
     prompt = inputs[0]
-    skills = agent_cli.asset_dirs()[0]
+    skills = agent_cli.skills_dir()
     assert f"{skills}/requirement-register/SKILL.md" in prompt
     assert prompt.count(f"{skills}/spec-session/SKILL.md") == 2
     assert f"User: {message}\n" in prompt
@@ -515,7 +515,7 @@ def test_installed_skills_resolve_siblings_without_production_registry(backend, 
     monkeypatch.setenv("LOOP_ENGINE_AGENT_CLI", backend)
     monkeypatch.setattr(cli, "DATA_DIR", str(tmp_path / "data"))
     cli.cmd_self_install(types.SimpleNamespace())
-    skills = Path(agent_cli.asset_dirs()[0])
+    skills = Path(agent_cli.skills_dir())
     registration = skills / "requirement-register" / "SKILL.md"
     link = "../spec-session/SKILL.md"
     assert link in registration.read_text()

@@ -971,20 +971,12 @@ _SKILLS = ("spec-session", "prd-to-spec", "grill-me",
            "requirement-register", "manual-loop")
 
 
-def _agent_sources():
-    """Subagent profile files shipped in the repo (maker/checker) — the single
-    list both self-install and self-check work from."""
-    d = os.path.join(os.path.dirname(os.path.abspath(__file__)), "agents")
-    return sorted(f for f in os.listdir(d) if f.endswith(".md")) \
-        if os.path.isdir(d) else []
-
-
 def cmd_self_install(args):
-    """Install skills, subagent profiles, bin shim, and data directory."""
+    """Install skills, bin shim, and data directory."""
     from __init__ import __version__
     import agent_cli
     engine_dir = os.path.dirname(os.path.abspath(__file__))
-    skills_dir, agents_dir = agent_cli.asset_dirs()
+    skills_dir = agent_cli.skills_dir()
     # 1. Install skills
     for name in _SKILLS:
         src = os.path.join(engine_dir, "skills", name, "SKILL.md")
@@ -999,17 +991,7 @@ def cmd_self_install(args):
         with open(dst, "w") as f:
             f.write(content)
         print(f"Skill: {dst}")
-    # 2. Install subagent profiles (maker/checker)
-    src_dir = os.path.join(engine_dir, "agents")
-    os.makedirs(agents_dir, exist_ok=True)
-    for fname in _agent_sources():
-        dst = os.path.join(agents_dir, fname)
-        with open(os.path.join(src_dir, fname)) as f:
-            content = f.read()
-        with open(dst, "w") as f:
-            f.write(content)
-        print(f"Agent: {dst}")
-    # 3. Install bin shim
+    # 2. Install bin shim
     bin_dir = os.path.expanduser("~/.local/bin")
     os.makedirs(bin_dir, exist_ok=True)
     shim_path = os.path.join(bin_dir, "loop_engine")
@@ -1021,11 +1003,11 @@ def cmd_self_install(args):
         print(f"Shim: {shim_path}")
     else:
         print(f"Shim: {shim_path} (already exists)")
-    # 4. Data directory
+    # 3. Data directory
     data_dir = DATA_DIR
     os.makedirs(data_dir, exist_ok=True)
     print(f"Data:  {data_dir}")
-    # 5. Recommend pip install
+    # 4. Recommend pip install
     if "loop_engine" not in sys.modules:
         print(f"\nTip: run 'pip install -e {engine_dir}' to register the"
               " loop_engine entry point (requires pip).")
@@ -1049,24 +1031,18 @@ def cmd_self_check(args):
             checks.append(("CLI", False, "not found"))
     # 2. Skills
     import agent_cli
-    skills_dir, agents_dir = agent_cli.asset_dirs()
+    skills_dir = agent_cli.skills_dir()
     for name in _SKILLS:
         skill_path = os.path.join(skills_dir, name, "SKILL.md")
         if os.path.exists(skill_path):
             checks.append((f"Skill-{name}", True, skill_path))
         else:
             checks.append((f"Skill-{name}", False, "not found — run 'loop_engine self-install'"))
-    # 3. Subagent profiles (maker/checker)
-    for fname in _agent_sources():
-        p = os.path.join(agents_dir, fname)
-        checks.append((f"Agent-{fname[:-3]}", os.path.exists(p),
-                       p if os.path.exists(p)
-                       else "not found — run 'loop_engine self-install'"))
-    # 4. Data dir
+    # 3. Data dir
     data_dir = DATA_DIR
     os.makedirs(data_dir, exist_ok=True)
     checks.append(("Data dir", True, data_dir))
-    # 5. Registry
+    # 4. Registry
     reg_path = os.path.join(data_dir, "requirements.json")
     if os.path.exists(reg_path):
         import json
@@ -1076,7 +1052,7 @@ def cmd_self_check(args):
         checks.append(("Registry", True, f"{n} requirement(s) registered"))
     else:
         checks.append(("Registry", True, "empty — register with 'loop_engine requirement-add'"))
-    # 6. Tests
+    # 5. Tests
     test_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tests")
     if os.path.exists(test_dir):
         r = subprocess.run([sys.executable, "-m", "pytest", test_dir, "-q", "--tb=no"],

@@ -447,8 +447,7 @@ def _isolated_environment(base):
                      + shlex.quote(str(Path(__file__).resolve())) + ' --pi-wrapper "$@"\n')
     wrapper.chmod(0o700)
     os.environ["LOOP_ENGINE_PI_BIN"] = str(wrapper)
-    for name in ("skills", "agents"):
-        shutil.copytree(SOURCE / name, home / ".pi/agent" / name)
+    shutil.copytree(SOURCE / "skills", home / ".pi/agent/skills")
     return flags
 
 

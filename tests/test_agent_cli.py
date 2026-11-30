@@ -70,25 +70,22 @@ class BuildCmdTest(unittest.TestCase):
         with _default_env():
             self.assertEqual(agent_cli.backend(), "qodercli")
 
-    def test_asset_dirs_qodercli(self):
+    def test_skills_dir_qodercli(self):
         with _default_env():
-            skills, agents = agent_cli.asset_dirs()
-        self.assertEqual(skills, os.path.expanduser("~/.qoder/skills"))
-        self.assertEqual(agents, os.path.expanduser("~/.qoder/agents"))
+            self.assertEqual(agent_cli.skills_dir(),
+                             os.path.expanduser("~/.qoder/skills"))
 
-    def test_asset_dirs_pi(self):
-        """Both pi directories were measured against a real pi + pi-subagents
-        install; self-install writes here, so a guessed path would land profiles
-        in a directory nothing loads from."""
+    def test_skills_dir_pi(self):
+        """Measured against a real pi install; self-install writes here, so a
+        guessed path would land skills in a directory nothing loads from."""
         with mock.patch.dict(os.environ, {"LOOP_ENGINE_AGENT_CLI": "pi"}):
-            skills, agents = agent_cli.asset_dirs()
-        self.assertEqual(skills, os.path.expanduser("~/.pi/agent/skills"))
-        self.assertEqual(agents, os.path.expanduser("~/.pi/agent/agents"))
+            self.assertEqual(agent_cli.skills_dir(),
+                             os.path.expanduser("~/.pi/agent/skills"))
 
-    def test_asset_dirs_unknown_backend_fails(self):
+    def test_skills_dir_unknown_backend_fails(self):
         with mock.patch.dict(os.environ, {"LOOP_ENGINE_AGENT_CLI": "nope"}):
             with self.assertRaises(RuntimeError):
-                agent_cli.asset_dirs()
+                agent_cli.skills_dir()
 
 
 class PiCmdTest(unittest.TestCase):

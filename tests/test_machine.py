@@ -2285,6 +2285,72 @@ class TestExecuteSyncedMultiRepo(unittest.TestCase):
         self.assertEqual(seen[0][1], "mvn clean test -pl mod -am")
         self.assertEqual(module["status"], "SYNCED")
 
+    def _gate(self, stdout, declared, agents_cmd=None):
+        """Single-repo gate run with a controlled mvn stdout."""
+        from unittest import mock
+        os.makedirs(os.path.join(self.repo_a, "mod/src"), exist_ok=True)
+        with open(os.path.join(self.repo_a, "mod/pom.xml"), "w"):
+            pass
+        if agents_cmd:
+            os.makedirs(os.path.join(self.repo_a, ".qoder"))
+            with open(os.path.join(self.repo_a, ".qoder/AGENTS.md"), "w") as f:
+                f.write(agents_cmd + "\n")
+        sm = StateManager(self.root)
+        state = sm.load()
+        state["modules"][self.key]["files_created"] = [
+            os.path.join(self.repo_a, rel) for rel in declared]
+        sm.save(state)
+        machine = StateMachine(self.root)
+        state = machine.sm.load()
+        module = state["modules"][self.key]
+        argvs = []
+
+        def fake_run(cmd, cwd=None, **kwargs):
+            argvs.append(cmd)
+            return types.SimpleNamespace(returncode=0, stdout=stdout, stderr="")
+
+        with mock.patch("machine.subprocess.run", side_effect=fake_run):
+            machine._execute_synced(state, self.key, module)
+        return argvs, module
+
+    _TEST_FILE = "mod/src/test/java/FooUnitTest.java"
+    _MAIN_FILE = "mod/src/main/java/Foo.java"
+    _EMPTY_RUN = "[INFO] No tests to run.\n[INFO] BUILD SUCCESS\n"
+
+    def test_quoted_test_filter_reaches_maven_without_the_quotes(self):
+        """The gate has no shell: str.split() hands maven the literal quotes,
+        the pattern matches no class, and with failIfNoSpecifiedTests=false
+        the build is green over zero tests."""
+        argvs, _ = self._gate(
+            "[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 0\n",
+            [self._TEST_FILE],
+            agents_cmd="mvn clean test -Dtest='*UnitTest,*ExceptionTest' "
+                       "-Dsurefire.failIfNoSpecifiedTests=false")
+        self.assertIn("-Dtest=*UnitTest,*ExceptionTest", argvs[0])
+
+    def test_green_build_over_zero_tests_blocks_when_tests_were_declared(self):
+        _, module = self._gate(self._EMPTY_RUN, [self._TEST_FILE])
+        self.assertEqual(module["status"], "BLOCKED")
+        entry = module["sync_test_report"][self.repo_a]
+        self.assertTrue(entry["no_tests"])
+        self.assertEqual(entry["rc"], 0)
+        self.assertIn("ran 0 tests", module["block_reason"])
+
+    def test_zero_tests_is_fine_when_no_test_file_was_declared(self):
+        # a main-only change in a module that has no tests at all must not
+        # become a false BLOCKED
+        _, module = self._gate(self._EMPTY_RUN, [self._MAIN_FILE])
+        self.assertEqual(module["status"], "SYNCED")
+
+    def test_reactor_with_one_empty_module_is_not_a_zero_test_run(self):
+        # -am pulls in upstream modules; one of them printing "No tests to
+        # run." says nothing about the module that owns the declared tests
+        out = ("[INFO] No tests to run.\n"
+               "[INFO] Tests run: 13, Failures: 0, Errors: 0, Skipped: 0\n"
+               "[INFO] BUILD SUCCESS\n")
+        _, module = self._gate(out, [self._TEST_FILE])
+        self.assertEqual(module["status"], "SYNCED")
+
     def test_all_repos_green_reaches_synced(self):
         module = self._run({self.repo_a: 0, self.repo_b: 0})
         self.assertEqual(module["status"], "SYNCED")

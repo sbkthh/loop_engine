@@ -4,6 +4,7 @@ import os
 import sys
 import json
 import re
+import shlex
 import logging
 import datetime
 import subprocess
@@ -24,7 +25,7 @@ from spec_utils import (discover_modules, compute_spec_hash,
                         derive_spec_path, derive_plan_path, resolve_project_root,
                         coerce_roots, read_test_commands,
                         read_synced_test_commands,
-                        count_plan_existing_claims)
+                        count_plan_existing_claims, _files_by_repo)
 from parser import (
     parse_maker_output, parse_checker_output,
     parse_score, parse_classify_change, parse_code_review,
@@ -161,6 +162,13 @@ def record_spec_change(state, key, module, new_hash, new_norm_hash=None):
     entry = CLASSIFY_CHANGE if module.get("ever_synced") else SCORE
     StateManager.set_current(state, key, entry)
     return entry
+
+
+def _ran_no_tests(stdout):
+    """True when surefire reported an empty run and no module ran a test.
+    Silent output (no surefire lines at all) is not evidence either way."""
+    return ("No tests to run" in stdout
+            and not re.search(r"Tests run: [1-9]", stdout))
 
 
 class StateMachine:
@@ -820,6 +828,7 @@ class StateMachine:
             declared = (module.get("files_created", [])
                         + module.get("files_modified", []))
             scoped = read_synced_test_commands(cmd_by_repo, roots, declared)
+            declared_by_repo = _files_by_repo(roots, declared)
             failures = {}
             for repo in roots:
                 cmd = scoped.get(os.path.abspath(repo))
@@ -832,8 +841,10 @@ class StateMachine:
                         continue
                     cmd = cmd_by_repo[repo]
                 try:
+                    # shlex, not str.split: the gate has no shell, and a quoted
+                    # -Dtest='*UnitTest' would reach maven with its quotes on
                     result = subprocess.run(
-                        cmd.split(), cwd=repo,
+                        shlex.split(cmd), cwd=repo,
                         capture_output=True, text=True,
                         timeout=FINAL_TEST_TIMEOUT_SECONDS)
                     if result.returncode != 0:
@@ -844,6 +855,16 @@ class StateMachine:
                         }
                         print(f"[FAIL] Final test run failed for {key} @ {repo}: "
                               f"{failures[repo]['tail']}", file=sys.stderr)
+                    elif (_ran_no_tests(result.stdout or "") and any(
+                            "/src/test/" in f for f in declared_by_repo.get(
+                                os.path.abspath(repo).replace(os.sep, "/"), []))):
+                        # a green build proves nothing about tests it never ran
+                        failures[repo] = {
+                            "ok": False, "rc": 0, "no_tests": True,
+                            "tail": (result.stdout or "")[-500:],
+                        }
+                        print(f"[FAIL] Final test run executed 0 tests for "
+                              f"{key} @ {repo}", file=sys.stderr)
                     else:
                         print(f"[OK] Final test run passed for {key} @ {repo}",
                               file=sys.stderr)
@@ -881,6 +902,11 @@ class StateMachine:
                     if len(timed_out) < len(failures):
                         reason += (f"；另有 {len(failures) - len(timed_out)}"
                                    f" repo 测试失败")
+                elif all(f.get("no_tests") for f in failures.values()):
+                    reason = (f"final mvn test ran 0 tests in {len(failures)}/"
+                              f"{len(roots)} repo(s) that declare test files "
+                              f"(check the test filter in .qoder/AGENTS.md): "
+                              + ", ".join(sorted(failures)))
                 else:
                     reason = (f"final mvn test failed in {len(failures)}/"
                               f"{len(roots)} repo(s): "

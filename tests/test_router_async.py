@@ -405,6 +405,62 @@ def test_system_state_snapshot_lists_partial_modules(tmp_path):
     assert "c/b" not in snap
 
 
+def _snapshot_root(tmp_path):
+    import json
+    root = tmp_path / "proj"
+    (root / ".loop").mkdir(parents=True)
+    (root / ".loop" / "state.json").write_text(json.dumps(
+        {"modules": {"c/a": {"status": "PARTIAL"}}}))
+    return str(root)
+
+
+def test_system_state_snapshot_reports_a_held_lock_as_running(tmp_path):
+    from wecom_server import router
+    import scheduler
+    root = _snapshot_root(tmp_path)
+    assert scheduler.acquire_lock(root)
+    try:
+        snap = router._system_state_snapshot([{"name": "reqA", "root": root}])
+    finally:
+        scheduler.release_lock(root)
+    assert "有任务在执行" in snap
+
+
+def test_system_state_snapshot_does_not_trust_a_leftover_lock_file(tmp_path):
+    """G read a stale .loop/lock as 'run in progress' and refused a run. The
+    file outlives every run; only the kernel lock says whether one is live."""
+    from wecom_server import router
+    import os
+    root = _snapshot_root(tmp_path)
+    with open(os.path.join(root, ".loop", "lock"), "w") as f:
+        f.write("12345")
+    snap = router._system_state_snapshot([{"name": "reqA", "root": root}])
+    assert "无任务在执行" in snap
+    assert "有任务在执行" not in snap
+    assert ".loop/lock" in snap, "G must be told the file itself proves nothing"
+
+
+def test_system_state_snapshot_never_calls_unsynced_modules_synced(tmp_path):
+    """Only PARTIAL used to count as unsynced, so a BLOCKED or READY module
+    was reported to G as '全部已 SYNCED'."""
+    from wecom_server import router
+    import json
+    root = tmp_path / "proj"
+    (root / ".loop").mkdir(parents=True)
+    (root / ".loop" / "state.json").write_text(json.dumps({
+        "modules": {
+            "c/a": {"status": "BLOCKED"},
+            "c/b": {"status": "READY"},
+            "c/c": {"status": "SYNCED"},
+        }
+    }))
+    snap = router._system_state_snapshot([{"name": "reqA", "root": str(root)}])
+    assert "已 SYNCED" not in snap
+    assert "c/a:BLOCKED" in snap
+    assert "c/b:READY" in snap
+    assert "c/c" not in snap
+
+
 def test_system_state_snapshot_lists_all_synced_unclosed(tmp_path):
     """A fully SYNCED but unclosed requirement is still listed as 未结项,
     so the snapshot never looks like only the closed ones exist."""

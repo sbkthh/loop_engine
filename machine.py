@@ -447,7 +447,7 @@ class StateMachine:
             # human, never silently ships (bedrock: no inconsistency merges).
             next_action = self._block(
                 state, action, module_key, module,
-                "基石守卫:代码变更后未经 CHECKER 复验,拒绝 SYNCED")
+                "基石守卫:代码变更后未经 CHECKER 复验,拒绝 SYNCED", "guard")
 
         if next_action == _SYNCED:
             self._execute_synced(state, module_key, module)
@@ -711,7 +711,7 @@ class StateMachine:
             return self._block(
                 state, CHECKER, key, module,
                 f"hard errors persist after {MAX_MAKER_ATTEMPTS} "
-                f"MAKER_FIX attempts")
+                f"MAKER_FIX attempts", "checker_exhausted")
         if soft > 0:
             return _GRAY_LIST
         # 轻量路径：MAKER 没运行过（代码未改动），CHECKER 通过后直接 SYNCED
@@ -751,7 +751,7 @@ class StateMachine:
         self._refresh_spec_hashes(module)
         return CHECKER
 
-    def _block(self, state, action, key, module, reason):
+    def _block(self, state, action, key, module, reason, kind):
         """Terminal transition: the loop could not reach a verified-clean
         state within budget. Never auto-merge an unresolved/unverified state
         to SYNCED — stop and surface to a human (bedrock: no inconsistency
@@ -759,6 +759,9 @@ class StateMachine:
         next-action until the user edits the spec."""
         # the scheduler reads state.json, not the capped trace ring
         module["block_reason"] = reason
+        # which mechanism stopped the run, for score calibration: gate_* kinds
+        # can be environmental, *_exhausted ones say the spec/code never converged
+        module["block_kind"] = kind
         module["status"] = BLOCKED
         self._trace(state, action, key, f"{reason} -> BLOCKED", "❌")
         return None
@@ -780,7 +783,8 @@ class StateMachine:
             return self._block(state, CODE_REVIEW, key, module,
                                f"code review 仍有 {critical} critical/"
                                f"{important} important，"
-                               f"{MAX_REVIEW_FIX_CYCLES} 轮修复未清零")
+                               f"{MAX_REVIEW_FIX_CYCLES} 轮修复未清零",
+                               "review_exhausted")
         return _SYNCED
 
     def _commit_code_review_fix(self, state, key, module, text):
@@ -796,7 +800,7 @@ class StateMachine:
             # stop for a human instead of shipping.
             return self._block(state, CODE_REVIEW_FIX, key, module,
                                f"code review 修复超过 {MAX_REVIEW_FIX_CYCLES} "
-                               f"轮仍未收敛")
+                               f"轮仍未收敛", "review_exhausted")
         return CHECKER
 
     def _refresh_spec_hashes(self, module):
@@ -902,7 +906,9 @@ class StateMachine:
                     if len(timed_out) < len(failures):
                         reason += (f"；另有 {len(failures) - len(timed_out)}"
                                    f" repo 测试失败")
+                    kind = "gate_timeout"
                 elif all(f.get("no_tests") for f in failures.values()):
+                    kind = "gate_no_tests"
                     reason = (f"final mvn test ran 0 tests in {len(failures)}/"
                               f"{len(roots)} repo(s) that declare test files "
                               f"(check the test filter in .qoder/AGENTS.md): "
@@ -911,7 +917,11 @@ class StateMachine:
                     reason = (f"final mvn test failed in {len(failures)}/"
                               f"{len(roots)} repo(s): "
                               + ", ".join(sorted(failures)))
-                return self._block(state, CHECKER, key, module, reason)
+                    # rc None without a timeout = the command never started
+                    kind = ("gate_error" if all(
+                        f["rc"] is None for f in failures.values())
+                        else "gate_failed")
+                return self._block(state, CHECKER, key, module, reason, kind)
             module.pop("sync_test_report", None)
         if module.get("maker_attempt", 0) > 0:
             # 只有本轮确实跑过 MAKER（写过代码并绿测）才认定"已实现"。

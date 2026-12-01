@@ -1339,10 +1339,12 @@ def _workspace_snapshot():
 
 def _system_state_snapshot(registry):
     """Compact real-time state across requirements: every registered
-    requirement (closed / unclosed), PARTIAL modules and pending approvals.
+    requirement (closed / unclosed), modules not yet SYNCED, whether a run
+    holds the lock, and pending approvals.
     Injected into every G prompt so answers about the current state come
     from a shared fact layer, not session memory — a spec edit made in one
     session is visible to every other session."""
+    import scheduler as _sched
     lines = []
     for req in registry:
         root = req.get("root", "")
@@ -1354,24 +1356,25 @@ def _system_state_snapshot(registry):
             lines.append(f"- {name}：已结项（{req.get('closed_at', '-')}），"
                          f"主 spec 见 {domain}/openspec/specs/")
             continue
+        run = ("；当前有任务在执行" if _sched.is_locked(root)
+               else "；当前无任务在执行")
         try:
             with open(os.path.join(root, ".loop", "state.json")) as f:
                 st = json.load(f)
         except (OSError, ValueError):
-            lines.append(f"- {name}：未结项（无法读取 .loop/state.json）")
+            lines.append(f"- {name}：未结项（无法读取 .loop/state.json）{run}")
             continue
         mods = sorted(f"{key}:{m.get('status')}"
                       for key, m in st.get("modules", {}).items()
-                      if m.get("status") == "PARTIAL")
+                      if m.get("status") != "SYNCED")
         total = len(st.get("modules", {}))
         if mods:
             lines.append(f"- {name}：未结项（{total} 个模块，"
-                         f"待同步 {', '.join(mods)}）")
+                         f"未同步 {', '.join(mods)}）{run}")
         elif total:
-            lines.append(f"- {name}：未结项（全部 {total} 个模块已 SYNCED）")
+            lines.append(f"- {name}：未结项（全部 {total} 个模块已 SYNCED）{run}")
         else:
-            lines.append(f"- {name}：未结项（无模块）")
-    import scheduler as _sched
+            lines.append(f"- {name}：未结项（无模块）{run}")
     try:
         with open(_sched.PENDING_PATH) as f:
             pend = json.load(f)
@@ -1387,7 +1390,9 @@ def _system_state_snapshot(registry):
                 "『当前变更/状态』类问题时直接据此作答，不要用 git 提交历史推测。")
     return ("\n\n【当前系统状态】（server 从 .loop/state.json 与 pending.json "
             "实时生成，所有会话一致；回答『当前变更/状态』类问题以此为准，"
-            "不要用 git 提交历史推测）\n" + "\n".join(lines))
+            "不要用 git 提交历史推测。『有/无任务在执行』来自对内核文件锁的"
+            "实时探测；.loop/lock 文件每次运行后都会留下，它的存在、内容、"
+            "修改时间都不代表正在执行，不要据此判断）\n" + "\n".join(lines))
 
 
 def _recent_spec_snapshots(session_id, now=None):

@@ -665,6 +665,24 @@ class TestMachineFullRoundTrip(unittest.TestCase):
             m["block_reason"],
             f"code review 仍有 1 critical/0 important，"
             f"{MAX_REVIEW_FIX_CYCLES} 轮修复未清零")
+        self.assertEqual(m["block_kind"], "review_exhausted")
+
+    def test_review_fix_overrun_is_tagged_review_exhausted(self):
+        from constants import (BLOCKED, CODE_REVIEW_FIX, PARTIAL,
+                               MAX_REVIEW_FIX_CYCLES)
+        self._init_module_ready()
+        sm = StateManager(self.root)
+        state = sm.load()
+        state["modules"][self.key]["status"] = PARTIAL
+        state["modules"][self.key]["review_fix_attempt"] = (
+            MAX_REVIEW_FIX_CYCLES + 1)
+        StateManager.set_current(state, self.key, CODE_REVIEW_FIX)
+        sm.save(state)
+        self._write_maker_step2_green(["/m/Foo.java"], plan_path="/p.md")
+        StateMachine(self.root).commit()
+        m = sm.load()["modules"][self.key]
+        self.assertEqual(m["status"], BLOCKED)
+        self.assertEqual(m["block_kind"], "review_exhausted")
 
     def test_tripwire_persists_block_reason(self):
         """The tripwire writes BLOCKED inline; it must record the same reason
@@ -685,6 +703,7 @@ class TestMachineFullRoundTrip(unittest.TestCase):
         self.assertEqual(m["status"], BLOCKED)
         self.assertEqual(m["block_reason"],
                          "基石守卫:代码变更后未经 CHECKER 复验,拒绝 SYNCED")
+        self.assertEqual(m["block_kind"], "guard")
         entry = next(t for t in state["trace"]
                      if "基石守卫" in (t.get("output") or ""))
         self.assertTrue(entry["output"].endswith("-> BLOCKED"))
@@ -724,6 +743,7 @@ class TestMachineFullRoundTrip(unittest.TestCase):
         self.assertEqual(
             m["block_reason"],
             f"hard errors persist after {MAX_MAKER_ATTEMPTS} MAKER_FIX attempts")
+        self.assertEqual(m["block_kind"], "checker_exhausted")
         entry = next(t for t in state["trace"]
                      if "hard errors persist" in (t.get("output") or ""))
         self.assertTrue(entry["output"].endswith("-> BLOCKED"))
@@ -2335,6 +2355,7 @@ class TestExecuteSyncedMultiRepo(unittest.TestCase):
         self.assertTrue(entry["no_tests"])
         self.assertEqual(entry["rc"], 0)
         self.assertIn("ran 0 tests", module["block_reason"])
+        self.assertEqual(module["block_kind"], "gate_no_tests")
 
     def test_zero_tests_is_fine_when_no_test_file_was_declared(self):
         # a main-only change in a module that has no tests at all must not
@@ -2459,6 +2480,7 @@ class TestExecuteSyncedMultiRepo(unittest.TestCase):
         self.assertIn("2/2", reason)
         self.assertNotIn("test failed", reason)
         self.assertIn(self.repo_a, reason)
+        self.assertEqual(module["block_kind"], "gate_timeout")
 
     def test_gate_timeout_reason_does_not_hide_a_real_red(self):
         """3-repo modules exist: 「TIMED OUT in 1/2」 must not silently drop
@@ -2477,6 +2499,21 @@ class TestExecuteSyncedMultiRepo(unittest.TestCase):
         module = self._run_gate(red={self.repo_b})
         self.assertEqual(module["block_reason"],
                          f"final mvn test failed in 1/2 repo(s): {self.repo_b}")
+        self.assertEqual(module["block_kind"], "gate_failed")
+
+    def test_gate_that_cannot_launch_is_tagged_gate_error(self):
+        """A command that never started (mvn missing from the daemon PATH) is
+        an environment fault; calibration must be able to tell it from a red
+        test."""
+        from unittest import mock
+        machine = StateMachine(self.root)
+        state = machine.sm.load()
+        module = state["modules"][self.key]
+        with mock.patch("machine.subprocess.run",
+                        side_effect=FileNotFoundError("mvn")):
+            machine._execute_synced(state, self.key, module)
+        self.assertEqual(module["status"], "BLOCKED")
+        self.assertEqual(module["block_kind"], "gate_error")
 
 
 class TestCommitMakerFixBuildResult(unittest.TestCase):

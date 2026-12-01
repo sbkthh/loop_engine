@@ -830,9 +830,11 @@ def is_locked(root):
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         return True
-    fcntl.flock(fd, fcntl.LOCK_UN)
-    os.close(fd)
-    return False
+    else:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        return False
+    finally:
+        os.close(fd)
 
 
 def manual_begin(root):
@@ -1344,6 +1346,8 @@ def record_score_calibration(name, root, module_key, outcome):
         "requirement": name,
         "module": module_key,
         "outcome": outcome,
+        # stays on the module after it leaves BLOCKED; only a block owns it
+        "block_kind": module.get("block_kind") if outcome == "blocked" else None,
         "score": module.get("last_score"),
         "cross": module.get("score_cross"),
         "spec_hash": module.get("spec_hash"),

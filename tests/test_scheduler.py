@@ -711,6 +711,20 @@ class TestLock(SchedulerBase):
         scheduler.release_lock(root)
         self.assertFalse(scheduler.is_locked(root))
 
+    def test_probing_a_held_lock_does_not_leak_a_descriptor(self):
+        """The daemon probes on every chat turn; a leaked fd per probe of a
+        running requirement exhausts the process limit mid-run."""
+        root = os.path.join(self.tmp.name, "req")
+        os.makedirs(root, exist_ok=True)
+        self.assertTrue(scheduler.acquire_lock(root))
+        try:
+            before = len(os.listdir("/dev/fd"))
+            for _ in range(20):
+                self.assertTrue(scheduler.is_locked(root))
+            self.assertEqual(len(os.listdir("/dev/fd")), before)
+        finally:
+            scheduler.release_lock(root)
+
     def test_acquire_live_lock_fails(self):
         root = os.path.join(self.tmp.name, "req")
         os.makedirs(root, exist_ok=True)
@@ -2938,6 +2952,28 @@ class TestScoreOnly(SchedulerBase):
         self.assertEqual(entry["outcome"], "synced")
         self.assertEqual(entry["module"], "c/m")
         self.assertEqual(entry["requirement"], "req")
+
+    def _calibrate(self, outcome, module_extra):
+        root = self.register("req", os.path.join(self.tmp.name, "req"))
+        _make_state(root, {"c/m": dict(_module("c", "m", "BLOCKED"),
+                                       **module_extra)})
+        data_dir = os.path.join(self.tmp.name, "data")
+        os.makedirs(data_dir)
+        with mock.patch.object(scheduler, "DATA_DIR", data_dir):
+            scheduler.record_score_calibration("req", root, "c/m", outcome)
+        with open(os.path.join(data_dir, "score_calibration.jsonl")) as f:
+            return json.loads(f.read().splitlines()[-1])
+
+    def test_blocked_calibration_line_carries_the_block_kind(self):
+        """An environment block and an exhausted-retries block both used to
+        read 'blocked'; only the latter says anything about the score."""
+        entry = self._calibrate("blocked", {"block_kind": "gate_timeout"})
+        self.assertEqual(entry["block_kind"], "gate_timeout")
+
+    def test_synced_calibration_line_ignores_a_stale_block_kind(self):
+        # block_kind outlives the BLOCKED status it described
+        entry = self._calibrate("synced", {"block_kind": "gate_timeout"})
+        self.assertIsNone(entry["block_kind"])
 
     def test_score_stops_when_next_action_is_not_score(self):
         root = self._register_pending("req")

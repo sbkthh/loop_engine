@@ -15,6 +15,8 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import subprocess
+
 import agent_cli
 import scheduler
 
@@ -944,13 +946,16 @@ class TestLock(SchedulerBase):
         with mock.patch.object(cli, "StateMachine"):
             cli.StateMachine.return_value.next.return_value = {"ok": True}
             cli.StateMachine.return_value.commit.return_value = {"ok": True}
-            args = types.SimpleNamespace(root=root)
+            cli.StateMachine.return_value.regate.return_value = {"ok": True}
+            args = types.SimpleNamespace(root=root, module="c/m")
 
             # no lock → refused
             with self.assertRaises(SystemExit):
                 cli.cmd_next(args)
             with self.assertRaises(SystemExit):
                 cli.cmd_commit(args)
+            with self.assertRaises(SystemExit):
+                cli.cmd_gate(args)
             cli.StateMachine.assert_not_called()
 
             # manual-begin (real holder process) → allowed
@@ -958,9 +963,11 @@ class TestLock(SchedulerBase):
             try:
                 cli.cmd_next(args)
                 cli.cmd_commit(args)
+                cli.cmd_gate(args)
             finally:
                 self.assertTrue(scheduler.manual_end(root))
-            self.assertEqual(cli.StateMachine.call_count, 2)
+            self.assertEqual(cli.StateMachine.call_count, 3)
+            cli.StateMachine.return_value.regate.assert_called_once_with("c/m")
 
 
 class TestRun(SchedulerBase):
@@ -2612,6 +2619,16 @@ class TestNotify(SchedulerBase):
         self.assertIn("导出文件名", out)
         self.assertIn("完善spec", out)
 
+    def test_gate_block_offers_the_gate_rerun(self):
+        # every agent step passed; sending the user to rewrite the spec for
+        # a missing mvn or a flaky test points at the wrong lever
+        m = dict(_blocked(), block_kind="gate_timeout")
+        out = scheduler._blocked_module_lines("c/m", m)
+        self.assertIn("重跑门禁", out.splitlines()[-1])
+        quality = dict(_blocked(), block_kind="checker_exhausted")
+        self.assertNotIn("重跑门禁",
+                         scheduler._blocked_module_lines("c/m", quality))
+
     def test_blocked_module_lines_caps_issues_and_length(self):
         m = _module("c", "m", "BLOCKED")
         m["block_reason"] = "hard errors persist after 3 MAKER_FIX attempts"
@@ -2984,6 +3001,168 @@ class TestScoreOnly(SchedulerBase):
         self.assertEqual(result["end"], "unexpected_action")
         self.assertEqual(result["steps"], 0)
         self.assertFalse(scheduler.is_locked(root))
+
+
+class TestRegate(SchedulerBase):
+    """「重跑门禁」: a gate block is lifted by re-running the gate alone. The
+    soundness rule lives in spec_utils.regate_refusal (tested there against a
+    real git repo); here it is stubbed to pin what the scheduler does with it."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = self.register("req", os.path.join(self.tmp.name, "req"))
+        self._refusal = mock.patch.object(
+            scheduler, "regate_refusal", return_value=None)
+        self.refusal = self._refusal.start()
+        self._calibration = mock.patch.object(
+            scheduler, "record_score_calibration")
+        self.calibration = self._calibration.start()
+
+    def tearDown(self):
+        self._calibration.stop()
+        self._refusal.stop()
+        super().tearDown()
+
+    def _blocked(self, name="m", kind="gate_failed"):
+        m = _module("c", name, "BLOCKED")
+        m.update(block_kind=kind, block_reason="final mvn test failed",
+                 project_roots=["repo"])
+        return m
+
+    def _state(self, modules):
+        _make_state(self.root, modules)
+
+    def _engine(self, stdout, returncode=0):
+        return mock.patch.object(
+            scheduler.subprocess, "run",
+            return_value=types.SimpleNamespace(
+                stdout=stdout, stderr="", returncode=returncode))
+
+    def _resolve(self, module=None):
+        return scheduler.resolve_regate_module(
+            scheduler._read_state(self.root), module, self.root)
+
+    def test_resolves_the_only_gate_blocked_module(self):
+        self._state({"c/m": self._blocked(),
+                     "c/q": self._blocked("q", "checker_exhausted"),
+                     "c/r": _module("c", "r", "READY")})
+        self.assertEqual(self._resolve(), ("c/m", None))
+        self.assertEqual(self._resolve("m"), ("c/m", None))
+
+    def test_asks_which_when_several_are_gate_blocked(self):
+        self._state({"c/m": self._blocked(), "c/n": self._blocked("n")})
+        key, error = self._resolve()
+        self.assertIsNone(key)
+        self.assertIn("c/m", error)
+        self.assertIn("c/n", error)
+
+    def test_says_so_when_nothing_is_gate_blocked(self):
+        self._state({"c/q": self._blocked("q", "checker_exhausted")})
+        key, error = self._resolve()
+        self.assertIsNone(key)
+        self.assertIn("没有", error)
+
+    def test_passes_the_refusal_on(self):
+        self._state({"c/m": self._blocked()})
+        self.refusal.return_value = "阻塞后代码有改动"
+        key, error = self._resolve("c/m")
+        self.assertIsNone(key)
+        self.assertIn("阻塞后代码有改动", error)
+        self.assertIn("c/m", error)
+
+    def test_green_gate_syncs_and_reports(self):
+        self._state({"c/m": self._blocked()})
+        out = json.dumps({"action": "REGATE", "module": "c/m",
+                          "status": "SYNCED"})
+        with self._engine(out) as spawned:
+            result = scheduler.regate_requirement("req")
+        self.assertEqual(result["end"], "synced")
+        self.assertEqual(scheduler.load_runs()["runs"][-1]["end"],
+                         "regate_synced")
+        argv = spawned.call_args[0][0]
+        self.assertEqual(argv[-4:], ["gate", "--root", self.root, "c/m"])
+        self.assertEqual(spawned.call_args[1]["timeout"],
+                         scheduler.COMMIT_TIMEOUT_SECONDS)
+        self.assertFalse(scheduler.is_locked(self.root))
+        self.calibration.assert_called_once_with(
+            "req", self.root, "c/m", "synced")
+        self.assertIn("SYNCED", scheduler.notify_text.call_args[0][0])
+
+    def test_red_gate_reports_the_new_block(self):
+        self._state({"c/m": self._blocked()})
+        out = json.dumps({"action": "REGATE", "module": "c/m",
+                          "status": "BLOCKED"})
+        with self._engine(out):
+            result = scheduler.regate_requirement("req", module="m")
+        self.assertEqual(result["end"], "blocked")
+        self.calibration.assert_not_called()  # the first block already counted
+        last = scheduler.notify_text.call_args[0][0]
+        self.assertIn("final mvn test failed", last)
+        self.assertIn("重跑门禁", last)
+        self.assertFalse(scheduler.is_locked(self.root))
+
+    def test_refused_target_never_spawns_or_locks(self):
+        self._state({"c/m": self._blocked()})
+        self.refusal.return_value = "阻塞后 spec 已修改"
+        with self._engine("{}") as spawned:
+            result = scheduler.regate_requirement("req")
+        self.assertIn("阻塞后 spec 已修改", result["error"])
+        spawned.assert_not_called()
+        scheduler.notify_text.assert_not_called()
+
+    def test_missing_test_executable_stops_before_the_gate(self):
+        self._state({"c/m": self._blocked()})
+        with mock.patch.object(scheduler, "missing_test_executables",
+                               return_value=["mvn"]) as probe, \
+                self._engine("{}") as spawned:
+            result = scheduler.regate_requirement("req")
+        self.assertIn("mvn", result["error"])
+        self.assertEqual(probe.call_args[0][0],
+                         [os.path.join(self.root, "repo")])
+        spawned.assert_not_called()
+        # a chat-triggered regate is a detached fork: the notice is the
+        # only place this reaches the user
+        self.assertIn("mvn", scheduler.notify_text.call_args[0][0])
+
+    def test_running_requirement_is_not_regated(self):
+        self._state({"c/m": self._blocked()})
+        fd = _hold_flock(self.root)
+        try:
+            with self._engine("{}") as spawned:
+                result = scheduler.regate_requirement("req")
+        finally:
+            os.close(fd)
+        self.assertIn("error", result)
+        spawned.assert_not_called()
+
+    def test_crashed_engine_is_an_error_not_a_pass(self):
+        self._state({"c/m": self._blocked()})
+        with self._engine("", returncode=1):
+            result = scheduler.regate_requirement("req")
+        self.assertIn("error", result)
+        self.calibration.assert_not_called()
+        self.assertFalse(scheduler.is_locked(self.root))
+        self.assertIn("失败", scheduler.notify_text.call_args[0][0])
+
+    def test_hung_gate_is_reported_and_unlocks(self):
+        self._state({"c/m": self._blocked()})
+        with mock.patch.object(
+                scheduler.subprocess, "run",
+                side_effect=subprocess.TimeoutExpired("gate", 1)):
+            result = scheduler.regate_requirement("req")
+        self.assertIn("超时", result["error"])
+        self.assertFalse(scheduler.is_locked(self.root))
+        self.assertIn("失败", scheduler.notify_text.call_args[0][0])
+
+    def test_engine_refusal_is_surfaced(self):
+        # the engine re-checks under the lock; its answer wins
+        self._state({"c/m": self._blocked()})
+        with self._engine(json.dumps({"error": "阻塞后代码有改动"})):
+            result = scheduler.regate_requirement("req")
+        self.assertIn("阻塞后代码有改动", result["error"])
+
+    def test_unregistered_requirement(self):
+        self.assertIn("error", scheduler.regate_requirement("nope"))
 
 
 class TestTimeoutBudgets(unittest.TestCase):

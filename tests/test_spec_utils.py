@@ -514,3 +514,156 @@ class TestFindSpecBaseline(unittest.TestCase):
 
     def test_empty_hash_skips_the_scan(self):
         self.assertEqual(spec_utils.find_spec_baseline("/nope", "m1", ""), "")
+
+
+def _git(repo, *args):
+    import subprocess
+    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+
+def _git_repo(path):
+    os.makedirs(path)
+    _git(path, "init", "-q", "-b", "master")
+    _git(path, "config", "user.email", "t@t.com")
+    _git(path, "config", "user.name", "T")
+    with open(os.path.join(path, "Foo.java"), "w") as f:
+        f.write("class Foo {}\n")
+    _git(path, "add", ".")
+    _git(path, "commit", "-q", "-m", "init")
+    return path
+
+
+class TestWorktreeFingerprint(unittest.TestCase):
+    """The fingerprint answers one question for regate: is the code the gate
+    would run byte-identical to the code CHECKER and CODE_REVIEW approved?"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = _git_repo(os.path.join(self.tmp.name, "repo"))
+        self.base = spec_utils.worktree_fingerprint(self.repo)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _write(self, rel, text):
+        path = os.path.join(self.repo, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+
+    def _fp(self):
+        return spec_utils.worktree_fingerprint(self.repo)
+
+    def test_is_stable_while_nothing_changes(self):
+        self.assertTrue(self.base)
+        self.assertEqual(self._fp(), self.base)
+
+    def test_changes_with_a_tracked_edit_and_returns_when_reverted(self):
+        self._write("Foo.java", "class Foo { int x; }\n")
+        self.assertNotEqual(self._fp(), self.base)
+        self._write("Foo.java", "class Foo {}\n")
+        self.assertEqual(self._fp(), self.base)
+
+    def test_sees_the_content_of_untracked_files(self):
+        # maker output is never committed: a new file's bytes are invisible
+        # to `git diff`, and a name-only listing misses a later edit to it
+        self._write("src/Bar.java", "class Bar {}\n")
+        first = self._fp()
+        self.assertNotEqual(first, self.base)
+        self._write("src/Bar.java", "class Bar { int y; }\n")
+        self.assertNotEqual(self._fp(), first)
+
+    def test_changes_with_a_new_commit(self):
+        self._write("Foo.java", "class Foo { int x; }\n")
+        _git(self.repo, "commit", "-qam", "edit")
+        self.assertNotEqual(self._fp(), self.base)
+
+    def test_staging_alone_is_not_a_change(self):
+        self._write("Foo.java", "class Foo { int x; }\n")
+        unstaged = self._fp()
+        _git(self.repo, "add", "Foo.java")
+        self.assertEqual(self._fp(), unstaged)
+
+    def test_ignores_what_the_engine_and_its_config_write(self):
+        # .qoder/AGENTS.md is where the test command lives: fixing it is the
+        # main reason to regate, so it must not count as a code change
+        for rel in (".loop/state.json", ".codegraph/db", ".qoder/AGENTS.md",
+                    "LOOP_REPORT.md"):
+            self._write(rel, "x")
+        self.assertEqual(self._fp(), self.base)
+
+    def test_is_none_when_a_nested_repo_hides_its_content(self):
+        # git reports a nested repo as one untracked directory and never
+        # looks inside: its edits would hash identically. Unknown, not equal.
+        _git_repo(os.path.join(self.repo, "nested"))
+        self.assertIsNone(self._fp())
+
+    def test_is_none_when_git_cannot_answer(self):
+        plain = os.path.join(self.tmp.name, "plain")
+        os.makedirs(plain)
+        self.assertIsNone(spec_utils.worktree_fingerprint(plain))
+
+
+class TestRegateRefusal(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = self.tmp.name
+        self.repo = _git_repo(os.path.join(self.root, "repo"))
+        spec = spec_utils.derive_spec_path("chg", "m", self.root)
+        os.makedirs(os.path.dirname(spec))
+        with open(spec, "w") as f:
+            f.write("# spec\n")
+        self.spec = spec
+        self.module = {
+            "change_id": "chg", "module_name": "m", "status": "BLOCKED",
+            "block_kind": "gate_failed", "project_roots": ["repo"],
+            "spec_hash": spec_utils.compute_spec_hash(spec),
+            "block_fingerprint": {
+                self.repo: spec_utils.worktree_fingerprint(self.repo)},
+        }
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _refusal(self, **overrides):
+        return spec_utils.regate_refusal(
+            self.root, dict(self.module, **overrides))
+
+    def test_unchanged_gate_block_may_regate(self):
+        self.assertIsNone(self._refusal())
+
+    def test_every_gate_kind_may_regate(self):
+        for kind in ("gate_error", "gate_timeout", "gate_no_tests",
+                     "gate_failed"):
+            self.assertIsNone(self._refusal(block_kind=kind), kind)
+
+    def test_quality_blocks_and_guard_must_go_through_the_spec(self):
+        for kind in ("checker_exhausted", "review_exhausted", "guard", None):
+            self.assertIn("spec", self._refusal(block_kind=kind), kind)
+
+    def test_a_module_that_is_not_blocked_is_refused(self):
+        self.assertIn("READY", self._refusal(status="READY"))
+
+    def test_code_changed_after_the_block_is_refused(self):
+        with open(os.path.join(self.repo, "Foo.java"), "w") as f:
+            f.write("class Foo { int x; }\n")
+        refusal = self._refusal()
+        self.assertIn("改动", refusal)
+        self.assertIn(self.repo, refusal)
+
+    def test_spec_changed_after_the_block_is_refused(self):
+        # in worktree mode the spec lives outside every bound repo, so the
+        # fingerprint cannot see it; _execute_synced would absorb the new hash
+        with open(self.spec, "a") as f:
+            f.write("more\n")
+        self.assertIn("spec", self._refusal())
+
+    def test_repos_rebound_after_the_block_are_refused(self):
+        # the gate would now run in a repo nobody fingerprinted
+        other = _git_repo(os.path.join(self.root, "other"))
+        self.assertIn("指纹", self._refusal(project_roots=["repo", other]))
+
+    def test_a_block_without_a_fingerprint_is_refused(self):
+        self.assertIn("指纹", self._refusal(block_fingerprint=None))
+        self.assertIn("指纹", self._refusal(
+            block_fingerprint={self.repo: None}))

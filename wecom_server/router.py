@@ -37,6 +37,7 @@ _LLM_SYSTEM_PROMPT = (
     "__JSON_ACTION__ {\"action\": \"<action>\", \"requirement\": \"<name>\", ...}\n"
     "Actions: approve | run_spec(requirement+module) | "
     "score(requirement[+module]) | "
+    "regate(requirement[+module]) | "
     "module_remove(requirement+module) | "
     "spec_result(requirement+module) | history | "
     "score_view(requirement[+module]) | "
@@ -77,6 +78,17 @@ _LLM_SYSTEM_PROMPT = (
     "the backend appends the action's own result line. Add \"force\": true "
     "ONLY when the user explicitly asks to re-score an unchanged spec "
     "(强制评分/重打一次).\n\n"
+    "Regate rule: a BLOCKED module whose block came from the FINAL GATE "
+    "(block_kind gate_error / gate_timeout / gate_no_tests / gate_failed in "
+    ".loop/state.json) already passed MAKER, CHECKER and CODE_REVIEW. When "
+    "the user asks to re-run the gate (重跑门禁/重新跑测试/再跑一次门禁), emit "
+    "action=regate with the requirement (add module when the user names "
+    "one). It re-runs ONLY the final test command; green goes straight to "
+    "SYNCED. The backend refuses when the block was not a gate block, or "
+    "when code or spec changed since the block — relay its reason, and for "
+    "those cases the lever stays a spec edit + spec_result. Never offer "
+    "regate for checker_exhausted / review_exhausted / guard blocks. Do not "
+    "pre-announce the outcome; the backend appends the result line.\n\n"
     "Module remove rule: module_remove is DESTRUCTIVE (archives spec, drops "
     "state). Emit it ONLY when the user explicitly says '删除模块 X' / "
     "'移除 X' / '删掉 X'. If unsure which module or whether the user truly "
@@ -845,6 +857,33 @@ def _execute_score(name, module, registry, data_dir, user_id=None, force=False):
             f"（只跑 SCORE 一步，完成后自动推送结果）")
 
 
+def _execute_regate(name, module, registry, data_dir, user_id=None):
+    """Re-run ONLY the final gate of a gate-blocked module — no agent step.
+
+    The forked CLI enforces the lock and the refusal rules itself; the
+    pre-checks here only make a refusal legible in chat."""
+    req = next((r for r in registry if r.get("name") == name), None)
+    if not req:
+        available = ", ".join(r.get("name", "?") for r in registry) or "无"
+        return f"没有找到需求：{name}（可用：{available}）"
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    import scheduler
+    root = req.get("root", "")
+    if scheduler.is_locked(root):
+        return f"需求「{name}」正在执行中，请等结束后再重跑门禁"
+    key, err = scheduler.resolve_regate_module(
+        scheduler._read_state(root), module, root)
+    if err:
+        return f"无法重跑门禁：{err}"
+    proc = subprocess.Popen(
+        scheduler._engine_cmd("regate", name, "--module", key),
+        stdout=open(scheduler.LOG_PATH, "a"),
+        stderr=subprocess.STDOUT, start_new_session=True)
+    scheduler._log(f"wecom regate: forked {name} {key} (pid {proc.pid})")
+    return (f"已开始重跑门禁：{name} / {key.rsplit('/', 1)[-1]}"
+            f"（只跑最终测试，不重跑实现与审查；完成后自动推送结果）")
+
+
 def _execute_module_remove(name, module, registry, data_dir):
     """Remove one module: archive spec, drop state entry."""
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -1085,8 +1124,8 @@ def _user_intends_remove(message):
     return bool(_REMOVE_INTENT_RE.search(message))
 
 
-_CLOSED_BLOCKED_ACTIONS = {"approve", "run_spec", "score", "spec_result",
-                           "adjudicate", "module_remove"}
+_CLOSED_BLOCKED_ACTIONS = {"approve", "run_spec", "score", "regate",
+                           "spec_result", "adjudicate", "module_remove"}
 
 # Group chats are read-only: only these JSON actions may run there.
 _GROUP_READONLY_ACTIONS = frozenset({"history", "gray_list", "score_view"})
@@ -1094,7 +1133,7 @@ GROUP_READONLY_ACTIONS = _GROUP_READONLY_ACTIONS  # public alias for transports
 
 _READONLY_NOTE = (
     "\n\n当前是群聊只读模式：禁止执行 close / prune-worktrees / approve / "
-    "run_spec / score / spec_result / adjudicate，禁止编辑 spec 或代码；只回答问题和"
+    "run_spec / score / regate / spec_result / adjudicate，禁止编辑 spec 或代码；只回答问题和"
     "查看状态。需要变更时请用户到单聊操作。\n"
 )
 
@@ -1140,6 +1179,12 @@ def _dispatch_json_action(payload, registry, data_dir, user_id,
         return _execute_score(name, payload.get("module"), registry,
                               data_dir, user_id,
                               force=payload.get("force") is True)
+    if action == "regate":
+        name = payload.get("requirement")
+        if not name:
+            return "缺少参数：requirement"
+        return _execute_regate(name, payload.get("module"), registry,
+                               data_dir, user_id)
     if action == "module_remove":
         name = payload.get("requirement")
         module = payload.get("module")

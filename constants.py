@@ -106,6 +106,12 @@ STATUS_TABLE = {
 # Priority order for module selection (highest first), derived from table
 PRIORITY_ORDER = tuple(STATUS_TABLE)
 
+# block_kind values the final gate writes. Every agent step had already passed
+# when one of these fired, so the block can be lifted by re-running the gate
+# alone; *_exhausted and guard blocks mean the spec/code never converged.
+GATE_BLOCK_KINDS = frozenset(
+    {"gate_error", "gate_timeout", "gate_no_tests", "gate_failed"})
+
 # Thresholds
 SCORE_THRESHOLD = 90
 MAX_MAKER_ATTEMPTS = 3

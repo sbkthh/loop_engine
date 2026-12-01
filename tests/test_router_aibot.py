@@ -1,4 +1,6 @@
 """Router widening for aibot: conversation-scoped sessions + group read-only."""
+import types
+
 import pytest
 
 
@@ -171,6 +173,119 @@ def _score_fixture(tmp_path, statuses):
                     for name, status in statuses.items()},
         "gray_drafts": [], "trace": [], "audit_trail": []}))
     return [{"name": "req", "root": str(root)}]
+
+
+def test_group_readonly_blocks_regate(monkeypatch):
+    from wecom_server import router
+    called = []
+    monkeypatch.setattr(router, "_execute_regate",
+                        lambda *a, **k: called.append(a) or "regated")
+
+    reply = router._dispatch_json_action(
+        {"action": "regate", "requirement": "req"}, [], "/tmp", "u1",
+        router._GROUP_READONLY_ACTIONS)
+
+    assert "群聊只读" in reply
+    assert called == []
+
+
+def test_closed_requirement_blocks_regate(monkeypatch):
+    from wecom_server import router
+    called = []
+    monkeypatch.setattr(router, "_execute_regate",
+                        lambda *a, **k: called.append(a) or "regated")
+    registry = [{"name": "req", "root": "/tmp/req", "status": "CLOSED",
+                 "closed_at": "2026-01-01"}]
+
+    reply = router._dispatch_json_action(
+        {"action": "regate", "requirement": "req"}, registry, "/tmp", "u1")
+
+    assert "已结项" in reply
+    assert called == []
+
+
+def test_regate_dispatches_to_executor(monkeypatch):
+    from wecom_server import router
+    called = []
+    monkeypatch.setattr(router, "_execute_regate",
+                        lambda *a, **k: called.append(a) or "regated")
+
+    reply = router._dispatch_json_action(
+        {"action": "regate", "requirement": "req", "module": "m"},
+        [], "/tmp", "u1")
+
+    assert reply == "regated"
+    assert called[0][:2] == ("req", "m")
+    assert "缺少参数" in router._dispatch_json_action(
+        {"action": "regate"}, [], "/tmp", "u1")
+
+
+def _no_fork(*a, **k):
+    raise AssertionError("must not fork")
+
+
+def test_regate_action_explains_a_refusal_instead_of_forking(
+        tmp_path, monkeypatch):
+    """The forked CLI's refusal only reaches schedule.log; the reason (code
+    changed since the block, not a gate block, ...) must come back in chat."""
+    from wecom_server import router
+    import scheduler
+
+    registry = _score_fixture(tmp_path, {"m1": "BLOCKED"})
+    monkeypatch.setattr(scheduler, "is_locked", lambda root: False)
+    monkeypatch.setattr(scheduler, "resolve_regate_module",
+                        lambda state, module, root: (None, "阻塞后代码有改动"))
+    monkeypatch.setattr(router.subprocess, "Popen", _no_fork)
+
+    reply = router._execute_regate("req", "m1", registry, str(tmp_path))
+
+    assert "无法重跑门禁" in reply
+    assert "阻塞后代码有改动" in reply
+
+
+def test_regate_action_waits_for_a_running_requirement(tmp_path, monkeypatch):
+    from wecom_server import router
+    import scheduler
+
+    registry = _score_fixture(tmp_path, {"m1": "BLOCKED"})
+    monkeypatch.setattr(scheduler, "is_locked", lambda root: True)
+    monkeypatch.setattr(router.subprocess, "Popen", _no_fork)
+
+    assert "正在执行中" in router._execute_regate(
+        "req", None, registry, str(tmp_path))
+
+
+def test_regate_action_forks_the_resolved_module(tmp_path, monkeypatch):
+    from wecom_server import router
+    import scheduler
+
+    registry = _score_fixture(tmp_path, {"m1": "BLOCKED"})
+    seen = {}
+    monkeypatch.setattr(scheduler, "is_locked", lambda root: False)
+    monkeypatch.setattr(scheduler, "LOG_PATH", str(tmp_path / "schedule.log"))
+
+    def resolve(state, module, root):
+        seen["resolve"] = (sorted(state["modules"]), module, root)
+        return "c/m1", None
+
+    monkeypatch.setattr(scheduler, "resolve_regate_module", resolve)
+    monkeypatch.setattr(
+        router.subprocess, "Popen",
+        lambda cmd, **k: seen.update(cmd=cmd) or types.SimpleNamespace(pid=1))
+
+    reply = router._execute_regate("req", "m1", registry, str(tmp_path))
+
+    assert seen["resolve"] == (["c/m1"], "m1", registry[0]["root"])
+    assert seen["cmd"][-4:] == ["regate", "req", "--module", "c/m1"]
+    assert "已开始重跑门禁" in reply
+    assert "m1" in reply
+
+
+def test_regate_is_documented_for_g_and_frozen_in_group_chats():
+    from wecom_server import router
+    assert "regate" in router._CLOSED_BLOCKED_ACTIONS
+    assert "regate" not in router._GROUP_READONLY_ACTIONS
+    assert "regate" in router._READONLY_NOTE
 
 
 def test_score_action_reports_ambiguous_module_instead_of_silent_fork(

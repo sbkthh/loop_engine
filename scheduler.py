@@ -23,11 +23,13 @@ import requests  # noqa: E402 — used by notify_pending()
 
 import agent_cli
 from constants import (DATA_DIR, MAX_MAKER_ATTEMPTS, STATUS_TABLE, SCORE,
-                       MAKER_STEP0, FINAL_TEST_TIMEOUT_SECONDS, MAX_GATE_REPOS)
+                       MAKER_STEP0, FINAL_TEST_TIMEOUT_SECONDS, MAX_GATE_REPOS,
+                       GATE_BLOCK_KINDS)
 from spec_utils import (compute_spec_hash, compute_spec_norm_hash,
                         compute_plan_hash, derive_plan_path, derive_spec_path,
                         discover_modules, coerce_roots,
-                        missing_test_executables)
+                        missing_test_executables, module_repo_roots,
+                        regate_refusal)
 from state import StateManager  # its atomic save only — no routing logic
 from wecom_server.wecom_api import md_bold, md_color
 
@@ -1106,7 +1108,12 @@ def _blocked_module_lines(key, m):
         shown += 1
     if len(issues) > shown:
         lines.append(f"  …另有 {len(issues) - shown} 条")
-    lines.append("  建议：人工修复代码或调整 spec；处理完成后回复「完善spec」重新驱动")
+    if m.get("block_kind") in GATE_BLOCK_KINDS:
+        lines.append("  建议：各步骤均已通过，只卡在最终门禁。若是环境或偶发问题"
+                     "（超时、命令找不到、测试过滤写错），排除后回复「重跑门禁」；"
+                     "若是代码问题，调整 spec 后回复「完善spec」重新驱动")
+    else:
+        lines.append("  建议：人工修复代码或调整 spec；处理完成后回复「完善spec」重新驱动")
     return "\n".join(lines)
 
 
@@ -1359,6 +1366,116 @@ def record_score_calibration(name, root, module_key, outcome):
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
     except OSError:
         _log(f"calibration write failed for {name} {module_key}")
+
+
+def resolve_regate_module(state, module, root):
+    """Pick the module a gate re-run targets: (key, None) or (None, error).
+
+    Pure — no state writes. Shared by the CLI and the chat action, so a
+    rejected target is explained in the reply instead of the forked CLI
+    failing silently into schedule.log.
+    """
+    modules = (state or {}).get("modules", {})
+    if module:
+        if module not in modules:
+            matches = [k for k in modules
+                       if k.rsplit("/", 1)[-1] == module]
+            if len(matches) != 1:
+                return None, (f"找不到模块 {module}；可用："
+                              + (", ".join(sorted(modules)) or "无"))
+            module = matches[0]
+    else:
+        candidates = [k for k, m in modules.items()
+                      if m.get("status") == BLOCKED
+                      and m.get("block_kind") in GATE_BLOCK_KINDS]
+        if not candidates:
+            return None, "没有被最终门禁阻塞的模块，无需重跑门禁"
+        if len(candidates) > 1:
+            return None, ("有多个被最终门禁阻塞的模块，请指定一个："
+                          + ", ".join(sorted(candidates)))
+        module = candidates[0]
+    refusal = regate_refusal(root, modules[module])
+    if refusal:
+        return None, f"模块 {module} 不能重跑门禁：{refusal}"
+    return module, None
+
+
+def _run_gate(root, key, repos):
+    """One engine gate run for a module, under the caller's lock:
+    (run-history end, error or None)."""
+    missing = missing_test_executables(repos)
+    if missing:
+        return "regate_error", (
+            f"最终门禁要用的 {', '.join(missing)} 在当前运行环境的 PATH 里"
+            f"找不到，未重跑。守护进程不读 shell profile：把它所在目录"
+            f"加进 launchd plist 的 PATH 并重新加载")
+    try:
+        c = subprocess.run(_engine_cmd("gate", "--root", root, key),
+                           capture_output=True, text=True,
+                           timeout=COMMIT_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        return "regate_error", "gate 命令超时"
+    try:
+        result = json.loads(c.stdout or "")
+    except json.JSONDecodeError:
+        # a crashed engine must not read as "gate ran, nothing to say"
+        tail = ((c.stderr or c.stdout or "").strip() or "no output"
+                ).splitlines()[-1][:300]
+        return "regate_error", f"gate 子进程崩溃 (exit {c.returncode}): {tail}"
+    if result.get("error"):
+        return "regate_error", result["error"]
+    return ("regate_synced" if result.get("status") == "SYNCED"
+            else "regate_blocked"), None
+
+
+def regate_requirement(name, module=None):
+    """Re-run only the final gate of one gate-blocked module. No agent step:
+    a green gate takes the module straight to SYNCED."""
+    req = next((r for r in _read_registry() if r.get("name") == name), None)
+    if not req:
+        return {"error": f"Requirement not registered: {name}"}
+    root = req["root"]
+    state = _read_state(root)
+    key, error = resolve_regate_module(state, module, root)
+    if error:
+        return {"error": error}
+    if not acquire_lock(root):
+        return {"error": f"Requirement already running (lock held): {root}"}
+    start = time.time()
+    end, error, user_id = "regate_error", None, None
+    try:
+        try:
+            entry = _find_entry(load_pending(), name)
+            user_id = entry.get("approved_by") if entry else None
+        except (OSError, ValueError):
+            pass
+        notify_text(f"[调度] 开始重跑门禁 {md_bold(name)} · {key}", user_id)
+        _log(f"regate {name}: start {key}")
+        end, error = _run_gate(
+            root, key, module_repo_roots(root, state["modules"][key]))
+        _log(f"regate {name}: {end}" + (f" ({error})" if error else ""))
+        if end == "regate_synced":
+            record_score_calibration(name, root, key, "synced")
+        if error:
+            return {"requirement": name, "module": key, "error": error}
+        return {"requirement": name, "module": key,
+                "end": end.removeprefix("regate_")}
+    finally:
+        release_lock(root)
+        finished_at = time.time()
+        _record_run(name, end, 0, start, finished_at)
+        base = f"[调度] {md_bold(name)} "
+        if end == "regate_synced":
+            message = (f"{base}{md_color('重跑门禁通过', 'info')}：模块 {key} "
+                       f"已同步 SYNCED，耗时 {int((finished_at - start) // 60)} 分钟")
+        elif end == "regate_blocked":
+            m = (_read_state(root) or {}).get("modules", {}).get(key, {})
+            message = (f"{base}{md_color('重跑门禁未通过', 'warning')}\n"
+                       + _blocked_module_lines(key, m))
+        else:
+            message = (f"{base}{md_color('重跑门禁失败', 'warning')}："
+                       f"{error or '未知错误'}。模块 {key} 仍为阻塞")
+        notify_text(message, user_id)
 
 
 def remove_module(name, module):

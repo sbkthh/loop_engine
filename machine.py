@@ -25,7 +25,9 @@ from spec_utils import (discover_modules, compute_spec_hash,
                         derive_spec_path, derive_plan_path, resolve_project_root,
                         coerce_roots, read_test_commands,
                         read_synced_test_commands,
-                        count_plan_existing_claims, _files_by_repo)
+                        count_plan_existing_claims, _files_by_repo,
+                        worktree_fingerprint, regate_refusal,
+                        module_repo_roots)
 from parser import (
     parse_maker_output, parse_checker_output,
     parse_score, parse_classify_change, parse_code_review,
@@ -487,6 +489,34 @@ class StateMachine:
             "status": module.get("status"),
         }
 
+    def regate(self, module_key):
+        """Re-run only the final gate of a gate-blocked module. No agent step
+        runs: CHECKER and CODE_REVIEW already approved this exact code, which
+        regate_refusal re-proves from the fingerprint taken at the block."""
+        state = self.sm.load()
+        module = state.get("modules", {}).get(module_key)
+        if module is None:
+            return {"error": f"Unknown module {module_key}"}
+        refusal = regate_refusal(self.root_dir, module)
+        if refusal:
+            return {"error": refusal}
+        self._execute_synced(state, module_key, module)
+        passed = module["status"] == SYNCED
+        if passed:
+            for stale in ("block_reason", "block_kind", "block_fingerprint"):
+                module.pop(stale, None)
+        self._trace(state, "REGATE", module_key,
+                    f"gate re-run -> {module['status']}",
+                    "✅" if passed else "❌")
+        self.sm.save(state)
+        report.write(state, self.root_dir)
+        return {
+            "action": "REGATE",
+            "module": module_key,
+            "status": module["status"],
+            "block_reason": module.get("block_reason"),
+        }
+
     def _commit_score(self, state, key, module, text):
         parsed = parse_score(text)
         if not parsed:
@@ -751,7 +781,8 @@ class StateMachine:
         self._refresh_spec_hashes(module)
         return CHECKER
 
-    def _block(self, state, action, key, module, reason, kind):
+    def _block(self, state, action, key, module, reason, kind,
+               fingerprint=None):
         """Terminal transition: the loop could not reach a verified-clean
         state within budget. Never auto-merge an unresolved/unverified state
         to SYNCED — stop and surface to a human (bedrock: no inconsistency
@@ -762,6 +793,9 @@ class StateMachine:
         # which mechanism stopped the run, for score calibration: gate_* kinds
         # can be environmental, *_exhausted ones say the spec/code never converged
         module["block_kind"] = kind
+        # {repo: worktree hash} for gate blocks, else None: what regate
+        # compares against before it skips CHECKER and CODE_REVIEW
+        module["block_fingerprint"] = fingerprint
         module["status"] = BLOCKED
         self._trace(state, action, key, f"{reason} -> BLOCKED", "❌")
         return None
@@ -824,10 +858,7 @@ class StateMachine:
             module["plan_hash"] = new_plan_hash
         prev_status = module["status"]
         if prev_status != SYNCED:
-            roots = [r if os.path.isabs(r) else
-                     os.path.normpath(os.path.join(self.root_dir, r))
-                     for r in coerce_roots(module.get(
-                         "project_roots", module.get("project_root")))]
+            roots = module_repo_roots(self.root_dir, module)
             cmd_by_repo = read_test_commands(roots)
             declared = (module.get("files_created", [])
                         + module.get("files_modified", []))
@@ -921,7 +952,9 @@ class StateMachine:
                     kind = ("gate_error" if all(
                         f["rc"] is None for f in failures.values())
                         else "gate_failed")
-                return self._block(state, CHECKER, key, module, reason, kind)
+                return self._block(
+                    state, CHECKER, key, module, reason, kind,
+                    {repo: worktree_fingerprint(repo) for repo in roots})
             module.pop("sync_test_report", None)
         if module.get("maker_attempt", 0) > 0:
             # 只有本轮确实跑过 MAKER（写过代码并绿测）才认定"已实现"。

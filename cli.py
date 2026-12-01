@@ -12,7 +12,7 @@ import time
 
 from state import StateManager
 from machine import StateMachine
-from constants import DRAFT, SCORE, ALL_STATUSES, DATA_DIR
+from constants import BLOCKED, DRAFT, SCORE, ALL_STATUSES, DATA_DIR
 from setup import setup_requirement, init_from_prd, add_project_to_requirement
 from spec_utils import coerce_roots, compute_spec_hash
 import report
@@ -45,6 +45,12 @@ def cmd_commit(args):
     result = machine.commit()
     # count this step in an active manual session (no-op for scheduler runs)
     scheduler.manual_step(args.root)
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+
+
+def cmd_gate(args):
+    _require_lock(args.root, "gate")
+    result = StateMachine(args.root).regate(args.module)
     print(json.dumps(result, indent=2, ensure_ascii=False))
 
 
@@ -113,6 +119,11 @@ def cmd_set_status(args):
         sys.exit(1)
     old = state["modules"][key]["status"]
     state["modules"][key]["status"] = args.status
+    if old == BLOCKED and args.status != BLOCKED:
+        # the counters that caused the block would re-block on the first
+        # failure; a spec edit leaving BLOCKED resets them the same way
+        state["modules"][key]["maker_attempt"] = 0
+        state["modules"][key]["review_fix_attempt"] = 0
     if state["current"].get("module") == key:
         StateManager.clear_current(state)
     sm.save(state)
@@ -886,6 +897,14 @@ def cmd_score(args):
         sys.exit(1)
 
 
+def cmd_regate(args):
+    result = scheduler.regate_requirement(
+        args.requirement, module=getattr(args, "module", None))
+    print(json.dumps(result, indent=2, ensure_ascii=False))
+    if "error" in result:
+        sys.exit(1)
+
+
 def cmd_module_remove(args):
     result = scheduler.remove_module(args.requirement, args.module)
     print(json.dumps(result, indent=2, ensure_ascii=False))
@@ -1318,6 +1337,12 @@ def main():
     p = sub.add_parser("commit", parents=[common], help="Commit result and advance")
     p.set_defaults(func=cmd_commit)
 
+    p = sub.add_parser("gate", parents=[common],
+                       help="(internal) Re-run only the final gate of a "
+                            "gate-blocked module")
+    p.add_argument("module", help="Module key (change_id/module_name)")
+    p.set_defaults(func=cmd_gate)
+
     p = sub.add_parser("status", parents=[common], help="Print state summary")
     p.set_defaults(func=cmd_status)
 
@@ -1466,6 +1491,15 @@ def main():
     p.add_argument("--force", action="store_true",
                    help="Re-score even when the spec bytes are unchanged")
     p.set_defaults(func=cmd_score)
+
+    p = sub.add_parser("regate", parents=[common],
+                       help="Re-run ONLY the final gate of a module the gate "
+                            "blocked (no agent steps); green -> SYNCED")
+    p.add_argument("requirement", help="Requirement name")
+    p.add_argument("--module", default=None,
+                   help="Module key or bare name; omitted = the single "
+                        "gate-blocked module")
+    p.set_defaults(func=cmd_regate)
 
     p = sub.add_parser("module-remove", parents=[common],
                        help="Remove a module: archive spec to .loop/backup/, "

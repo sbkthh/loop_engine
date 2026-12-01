@@ -6,10 +6,13 @@ import json
 import os
 import shlex
 import shutil
+import subprocess
 import re
 
 from constants import (
+    BLOCKED,
     DATA_DIR,
+    GATE_BLOCK_KINDS,
     SPEC_PATH_TEMPLATE,
     PLAN_PATH_TEMPLATE,
     REPORT_PATH_TEMPLATE,
@@ -103,6 +106,14 @@ def coerce_roots(value):
             seen.add(v)
             out.append(v)
     return out or ["."]
+
+
+def module_repo_roots(root, module):
+    """A module's bound repos as paths usable from any cwd: the keys of the
+    gate's per-repo results and of the fingerprint taken when it blocks."""
+    return [r if os.path.isabs(r) else os.path.normpath(os.path.join(root, r))
+            for r in coerce_roots(module.get(
+                "project_roots", module.get("project_root")))]
 
 
 def compute_spec_hash(spec_path):
@@ -331,6 +342,96 @@ def missing_test_executables(project_roots):
     exes = {shlex.split(cmd)[0]
             for cmd in read_test_commands(project_roots).values()}
     return sorted(e for e in exes if not shutil.which(e))
+
+
+FINGERPRINT_GIT_TIMEOUT_SECONDS = 30
+# What the engine itself (state, report, index) and its per-repo config write.
+# .qoder holds AGENTS.md, i.e. the test command: fixing it is the usual reason
+# to re-run a gate, so it must not read as "the code changed".
+_FINGERPRINT_SKIP_DIRS = frozenset({".loop", ".codegraph", ".git", ".qoder"})
+
+
+def worktree_fingerprint(repo):
+    """Hash of what a test run in `repo` would compile: HEAD plus the bytes of
+    every path git reports as changed or untracked. None when git cannot
+    answer — callers must treat that as "unknown", never as "unchanged".
+
+    Staging is deliberately invisible (flags dropped, paths only), and
+    gitignored paths (target/) never appear in `git status` at all.
+    """
+    def git(*args):
+        # surrogateescape: a path is bytes, and it must survive the round
+        # trip back to os.fsencode below
+        result = subprocess.run(
+            ["git", *args], cwd=repo, capture_output=True, text=True,
+            encoding="utf-8", errors="surrogateescape",
+            timeout=FINGERPRINT_GIT_TIMEOUT_SECONDS)
+        if result.returncode != 0:
+            raise OSError(result.stderr)
+        return result.stdout
+
+    try:
+        top, head = git("rev-parse", "--show-toplevel", "HEAD").splitlines()
+        tokens = git("status", "--porcelain", "-z",
+                     "--untracked-files=all").split("\0")
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    paths = set()
+    it = iter(t for t in tokens if t)
+    for token in it:
+        paths.add(token[3:])
+        if token[:1] in ("R", "C"):
+            # the entry's source path follows bare; keep it, so a staged
+            # rename hashes like the same rename left unstaged
+            paths.add(next(it, ""))
+    digest = hashlib.sha256(head.encode())
+    for rel in sorted(paths):
+        parts = rel.rstrip("/").split("/")
+        if (not rel or _FINGERPRINT_SKIP_DIRS.intersection(parts)
+                or parts[-1] == REPORT_PATH_TEMPLATE):
+            continue
+        path = os.path.join(top, rel)
+        if os.path.isdir(path):
+            # a nested repo or submodule: git lists the directory and never
+            # looks inside, so its edits would all hash alike
+            return None
+        digest.update(b"\0" + os.fsencode(rel) + b"\0")
+        try:
+            with open(path, "rb") as f:
+                digest.update(f.read())
+        except OSError:
+            digest.update(b"<deleted>")
+    return digest.hexdigest()
+
+
+def regate_refusal(root, module):
+    """Why this module may not have its final gate re-run, or None if it may.
+
+    Re-running skips CHECKER and CODE_REVIEW, which is only sound while the
+    gate would test exactly what they approved: same code, same spec.
+    """
+    status = module.get("status")
+    if status != BLOCKED:
+        return f"当前状态 {status}，只有被最终门禁阻塞的模块才能重跑门禁"
+    kind = module.get("block_kind")
+    if kind not in GATE_BLOCK_KINDS:
+        return (f"阻塞原因（{kind or '未记录'}）不是最终门禁失败，"
+                "重跑门禁解决不了；请修改 spec 后重新登记")
+    spec_hash = compute_spec_hash(derive_spec_path(
+        module["change_id"], module["module_name"], root))
+    if spec_hash != module.get("spec_hash"):
+        return "阻塞后 spec 已修改，重跑门禁会跳过对新 spec 的校验；请重新登记 spec 走完整流程"
+    recorded = module.get("block_fingerprint")
+    if (not recorded or not all(recorded.values())
+            or set(recorded) != set(module_repo_roots(root, module))):
+        return ("阻塞时的工作区指纹缺失或与当前绑定仓库不符，无法确认代码未变；"
+                "请修改 spec 后重新登记")
+    changed = sorted(repo for repo, fp in recorded.items()
+                     if worktree_fingerprint(repo) != fp)
+    if changed:
+        return ("阻塞后代码有改动，未经 CHECKER / CODE_REVIEW 复核，不能只重跑门禁："
+                + ", ".join(changed) + "；请修改 spec 后重新登记")
+    return None
 
 
 def _files_by_repo(repo_roots, files):

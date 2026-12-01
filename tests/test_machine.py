@@ -744,6 +744,8 @@ class TestMachineFullRoundTrip(unittest.TestCase):
             m["block_reason"],
             f"hard errors persist after {MAX_MAKER_ATTEMPTS} MAKER_FIX attempts")
         self.assertEqual(m["block_kind"], "checker_exhausted")
+        # no fingerprint: a quality block is never eligible for a gate re-run
+        self.assertIsNone(m["block_fingerprint"])
         entry = next(t for t in state["trace"]
                      if "hard errors persist" in (t.get("output") or ""))
         self.assertTrue(entry["output"].endswith("-> BLOCKED"))
@@ -1994,6 +1996,32 @@ class TestCliSetStatus(unittest.TestCase):
         state = sm.load()
         self.assertEqual(state["modules"][self.key]["status"], "READY")
 
+    def _set_status_from(self, old, new):
+        from cli import cmd_set_status
+        import argparse
+        machine = StateMachine(self.root)
+        machine.next()
+        sm = StateManager(self.root)
+        state = sm.load()
+        m = state["modules"][self.key]
+        m["status"], m["maker_attempt"], m["review_fix_attempt"] = old, 3, 2
+        sm.save(state)
+        cmd_set_status(argparse.Namespace(
+            root=self.root, module=self.key, status=new))
+        return sm.load()["modules"][self.key]
+
+    def test_set_status_out_of_blocked_restores_the_retry_budget(self):
+        """A module blocked by exhausted MAKER_FIX keeps maker_attempt at the
+        cap; unblocking it without a reset re-blocks on the first hard error
+        with no fix attempt at all."""
+        m = self._set_status_from("BLOCKED", "READY")
+        self.assertEqual(m["status"], "READY")
+        self.assertEqual((m["maker_attempt"], m["review_fix_attempt"]), (0, 0))
+
+    def test_set_status_between_live_states_keeps_the_retry_budget(self):
+        m = self._set_status_from("PARTIAL", "READY")
+        self.assertEqual((m["maker_attempt"], m["review_fix_attempt"]), (3, 2))
+
     def test_set_status_invalid_status(self):
         from cli import cmd_set_status
         import argparse
@@ -2501,6 +2529,17 @@ class TestExecuteSyncedMultiRepo(unittest.TestCase):
                          f"final mvn test failed in 1/2 repo(s): {self.repo_b}")
         self.assertEqual(module["block_kind"], "gate_failed")
 
+    def test_gate_block_fingerprints_every_bound_repo(self):
+        """Regate skips CHECKER and CODE_REVIEW, so it needs proof nothing
+        moved since they ran — in the green repos too, not only the red one."""
+        from unittest import mock
+        with mock.patch("machine.worktree_fingerprint",
+                        side_effect=lambda repo: "fp:" + repo):
+            module = self._run_gate(red={self.repo_b})
+        self.assertEqual(module["block_fingerprint"],
+                         {self.repo_a: "fp:" + self.repo_a,
+                          self.repo_b: "fp:" + self.repo_b})
+
     def test_gate_that_cannot_launch_is_tagged_gate_error(self):
         """A command that never started (mvn missing from the daemon PATH) is
         an environment fault; calibration must be able to tell it from a red
@@ -2514,6 +2553,124 @@ class TestExecuteSyncedMultiRepo(unittest.TestCase):
             machine._execute_synced(state, self.key, module)
         self.assertEqual(module["status"], "BLOCKED")
         self.assertEqual(module["block_kind"], "gate_error")
+
+
+class TestRegate(unittest.TestCase):
+    """A gate block means every agent step already passed. regate re-runs
+    only that gate — sound exactly as long as nothing moved since."""
+
+    def setUp(self):
+        import subprocess
+        self._real_run = subprocess.run
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = os.path.realpath(self.tmp.name)
+        self.repo = os.path.join(self.root, "repo")
+        os.makedirs(self.repo)
+        with open(os.path.join(self.repo, "Foo.java"), "w") as f:
+            f.write("class Foo {}\n")
+        for args in (["init", "-q", "-b", "master"],
+                     ["config", "user.email", "t@t.com"],
+                     ["config", "user.name", "T"],
+                     ["add", "."], ["commit", "-q", "-m", "init"]):
+            subprocess.run(["git", *args], cwd=self.repo, check=True,
+                           capture_output=True)
+        spec_dir = os.path.join(self.root, "openspec/changes/chg/specs/m")
+        os.makedirs(spec_dir)
+        self.spec = os.path.join(spec_dir, "spec.md")
+        with open(self.spec, "w") as f:
+            f.write("# spec\n")
+        sm = StateManager(self.root)
+        state = sm.init_state()
+        self.key = StateManager.module_key("chg", "m")
+        StateManager.add_module(state, self.key, "chg", "m",
+                                project_roots=[self.repo], spec_hash="stale")
+        state["modules"][self.key]["status"] = READY
+        sm.save(state)
+        self.mvn_runs = 0
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _patched(self, rc):
+        """Patch the gate's mvn to exit `rc`; git stays real, because the
+        patch lands on the shared subprocess module the fingerprint uses."""
+        def fake_run(cmd, cwd=None, **kwargs):
+            if cmd[0] == "git":
+                return self._real_run(cmd, cwd=cwd, **kwargs)
+            self.mvn_runs += 1
+            return types.SimpleNamespace(returncode=rc, stdout="", stderr="")
+        return _mock.patch("machine.subprocess.run", side_effect=fake_run)
+
+    def _block(self, kind_rc=1):
+        machine = StateMachine(self.root)
+        state = machine.sm.load()
+        with self._patched(kind_rc):
+            machine._execute_synced(state, self.key, state["modules"][self.key])
+        machine.sm.save(state)
+        self.assertEqual(self._module()["status"], "BLOCKED")
+        self.mvn_runs = 0
+
+    def _module(self):
+        return StateManager(self.root).load()["modules"][self.key]
+
+    def _regate(self, rc=0):
+        with self._patched(rc):
+            return StateMachine(self.root).regate(self.key)
+
+    def test_green_rerun_syncs_without_any_agent_step(self):
+        self._block()
+        result = self._regate(rc=0)
+        self.assertEqual(result["status"], "SYNCED")
+        self.assertEqual(self.mvn_runs, 1)
+        m = self._module()
+        self.assertEqual(m["status"], "SYNCED")
+        for stale in ("block_reason", "block_kind", "block_fingerprint",
+                      "sync_test_report"):
+            self.assertNotIn(stale, m)
+        state = StateManager(self.root).load()
+        self.assertTrue(any(t.get("phase") == "REGATE"
+                            for t in state["trace"]))
+        self.assertTrue(os.path.exists(os.path.join(self.root,
+                                                    "LOOP_REPORT.md")))
+
+    def test_red_rerun_stays_blocked_and_can_be_retried(self):
+        self._block()
+        result = self._regate(rc=1)
+        self.assertEqual(result["status"], "BLOCKED")
+        self.assertIn("final mvn test failed", result["block_reason"])
+        self.assertEqual(self._module()["block_kind"], "gate_failed")
+        # the re-block took a fresh fingerprint: a second attempt is allowed
+        self.assertEqual(self._regate(rc=0)["status"], "SYNCED")
+
+    def test_code_edited_after_the_block_is_refused_before_any_test_runs(self):
+        self._block()
+        with open(os.path.join(self.repo, "Foo.java"), "w") as f:
+            f.write("class Foo { int patched; }\n")
+        result = self._regate(rc=0)
+        self.assertIn("改动", result["error"])
+        self.assertEqual(self.mvn_runs, 0)
+        self.assertEqual(self._module()["status"], "BLOCKED")
+
+    def test_spec_edited_after_the_block_is_refused(self):
+        self._block()
+        with open(self.spec, "a") as f:
+            f.write("more\n")
+        result = self._regate(rc=0)
+        self.assertIn("spec", result["error"])
+        self.assertEqual(self.mvn_runs, 0)
+
+    def test_quality_block_is_refused(self):
+        self._block()
+        sm = StateManager(self.root)
+        state = sm.load()
+        state["modules"][self.key]["block_kind"] = "checker_exhausted"
+        sm.save(state)
+        self.assertIn("spec", self._regate(rc=0)["error"])
+        self.assertEqual(self.mvn_runs, 0)
+
+    def test_unknown_module_is_an_error(self):
+        result = StateMachine(self.root).regate("chg/nope")
+        self.assertIn("chg/nope", result["error"])
 
 
 class TestCommitMakerFixBuildResult(unittest.TestCase):

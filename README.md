@@ -361,7 +361,8 @@ CHECKER ─→ 硬错误 → MAKER_FIX ─→ CHECKER（最多 3 次，用尽转
         │
         └→ 一致 → CODE_REVIEW → CODE_REVIEW_FIX(可选, 1 次) → SYNCED
 
-BLOCKED（hard_errors 用尽 / 手动标记）：需人工介入，改 spec 或 reset 后恢复
+BLOCKED（hard_errors 用尽 / 审查修复用尽 / 最终门禁失败）：需人工介入。
+  质量类阻塞改 spec 后恢复；门禁类阻塞可 regate 只重跑门禁（见「BLOCKED 的恢复」）
 ```
 
 > **ALIGN_DOCS 文档分工**：spec.md 只承载**契约**（字段表、API 签名、状态机、业务规则、Scenarios）；**实现细节**（事务边界、IO 位置、算法参数、技术决策）写入 `openspec/changes/<change_id>/design.md`；plan.md 更新任务描述、文件归属、数据流。Checker 拒绝的每条警告按归属写入对应文档——契约分歧改 spec.md，实现层分歧改 design.md。
@@ -452,10 +453,8 @@ run 结束消息里 **BLOCKED 优先于 NEEDS_REFINEMENT**：只要有一个模�
 把阻塞信息整个盖掉（曾经 13 步 70 分钟的 run 结束后完全没提被阻塞的模块）。
 
 > **BLOCKED 不能靠「批准执行」重新驱动**：`machine.next()` 的重扫只捞
-> SYNCED / NEEDS_REFINEMENT，BLOCKED 的可接受前缀只有 `SPEC_RESULT`。唯一
-> 杠杆是**真实修改 spec** 后回复「完善spec」（`router._execute_spec_result`
-> 校验 hash 变化 → 置 PARTIAL 并把 `maker_attempt` / `review_fix_attempt`
-> 归零），或者人工修好代码后手动改状态。
+> SYNCED / NEEDS_REFINEMENT，BLOCKED 的可接受前缀只有 `SPEC_RESULT`。出口按
+> `block_kind` 分两类，见下面「BLOCKED 的恢复」。
 >
 > `block_reason` 字段自本轮起写入 state.json；此前被阻塞的存量模块没有该
 > 字段，通知里显示「未记录原因（旧版本阻塞，详见 LOOP_REPORT/trace）」。
@@ -535,24 +534,39 @@ mvn 打一行 GBK 就够触发。门禁转绿时整个 `sync_test_report` 会被
 现在这一行按 `module["status"]` 渲染成 `committed -> BLOCKED ❌`
 （`next_action` 本身不动，它是路由契约）。
 
-> **已知缺口**：基础设施原因（超时、磁盘、网络）导致的 BLOCKED **没有自动重试入口**。
-> BLOCKED 是终态（`STATUS_TABLE[BLOCKED].next = None`），而 `set-status READY`
-> 会因 plan 存在被路由到 `MAKER_STEP1_RED` = 重做整个实现。恢复手法是利用
-> `next()` 里 `find_mid_progress` 先于状态路由这一点，给模块设上 `current`
-> 让引擎从该步精确续跑（`status` 保持 BLOCKED，门禁只在 `prev_status == SYNCED`
-> 时才跳过）：
->
-> ```bash
-> /usr/local/bin/python3 -c 'import sys; sys.path.insert(0,"/Users/chuan.li/loop_engine"); \
-> from state import StateManager; sm=StateManager("<需求 root>"); st=sm.load(); \
-> StateManager.set_current(st,"<change>/<module>","CODE_REVIEW",0); sm.save(st)'
-> caffeinate -i loop_engine run <需求名> --module <change>/<module>
-> ```
->
-> 用 `set_current` 而不是手改 JSON 文本：不可解析的 state.json 会被隔离成
-> `state.json.corrupt-<ts>` 并从 `.bak` 静默回滚，看起来像「改了没生效」。
-> `caffeinate -i` 是必需的——`subprocess.run(timeout=)` 走墙钟，Mac 睡眠会白烧预算。
-> 若这类阻塞再来两次，就该把它做成命令。
+### BLOCKED 的恢复
+
+`_block` 把阻塞机制写进 `block_kind`，恢复方式由它决定：
+
+| `block_kind` | 含义 | 恢复 |
+|---|---|---|
+| `gate_error` / `gate_timeout` / `gate_no_tests` / `gate_failed` | 各步骤都已通过，只卡在最终门禁 | 回复「重跑门禁」（`loop_engine regate`），或改 spec |
+| `checker_exhausted` / `review_exhausted` | spec 与代码在预算内没收敛 | **真实修改 spec** 后回复「完善spec」 |
+| `guard` | 基石守卫拒绝未复验的合并 | 同上 |
+
+**改 spec**：`router._execute_spec_result` 校验 hash 变化 → 置 PARTIAL 并把
+`maker_attempt` / `review_fix_attempt` 归零，重走完整流程。
+
+**重跑门禁**（`regate`）：只重跑最终测试命令，不跑任何 agent 步骤，绿了直接
+SYNCED。它跳过了 CHECKER 与 CODE_REVIEW，所以只有在「门禁要测的东西和它们
+审过的东西逐字节相同」时才成立，`spec_utils.regate_refusal` 逐条核对，任一
+不满足即拒绝并说明原因：
+
+- 模块是 BLOCKED 且 `block_kind` 属于门禁类；
+- spec 的 hash 与阻塞时一致（worktree 模式下 spec 在所有绑定仓库之外，指纹看不到它）；
+- 每个绑定仓库的**工作区指纹**与阻塞时一致。指纹 = `HEAD` + `git status`
+  报告的每个已改/未跟踪文件的内容（`spec_utils.worktree_fingerprint`），阻塞
+  当下由门禁写入 `block_fingerprint`。暂存与否不算改动；`.loop/`、`.codegraph/`、
+  `.qoder/`、`LOOP_REPORT.md` 不计入——`.qoder/AGENTS.md` 存的正是测试命令，
+  修它是重跑门禁最常见的理由。git 答不上来、或改动里有嵌套仓库/子模块
+  （git 只列目录、不看里面）时指纹为空，按「未知」拒绝。
+
+所以典型用法是：排除环境问题（补 PATH、修 `.qoder/AGENTS.md` 的测试过滤、
+等资源争用过去）→「重跑门禁」。一旦动了业务代码，regate 会拒绝，只能走改
+spec 的完整流程。重跑仍然红灯则保持 BLOCKED 并记录新指纹，可再次重跑。
+
+`set-status` 把模块手动移出 BLOCKED 时同样会把两个重试计数归零，否则第一次
+失败就会再次触发「次数用尽」。
 
 ### 调度器配置
 
@@ -652,6 +666,9 @@ loop_engine prune-worktrees <name>
 
 # 只跑 SCORE 一步（不需要"批准执行"；commit 后即停，不进 MAKER）
 loop_engine score <name> [--module <change_id>/<module_name>] [--force]
+
+# 只重跑最终门禁（仅限被门禁阻塞、且阻塞后代码与 spec 未变的模块；绿了直接 SYNCED）
+loop_engine regate <name> [--module <change_id>/<module_name>]
 
 # 重置模块到 DRAFT
 loop_engine reset --root <path> <change_id/module_name>
@@ -790,7 +807,7 @@ loop_engine close <name>
 ### 结项后的行为
 
 - **主 spec 会话**：点名或经「最近会话」回退到已结项需求时，不再返回固定罐头；自动进入 `closed_<name>` 会话，以主 spec 和主代码为事实来源，worktree / `.loop` 状态不再注入。主 spec 缺失时退回原需求 worktree 并提示归档状态
-- **变更动作服务端硬门禁**：`approve` / `run_spec` / `spec_result` / `adjudicate` 对已结项需求一律拦截（无论消息经由哪条路由抵达）——这是冻结的基石，不依赖路由巧合
+- **变更动作服务端硬门禁**：`approve` / `run_spec` / `score` / `regate` / `spec_result` / `adjudicate` / `module_remove` 对已结项需求一律拦截（无论消息经由哪条路由抵达）——这是冻结的基石，不依赖路由巧合
 - **讨论照常**：回答结项问题、历史/评分/灰名单只读查询、明确要求的 git commit/push 主 spec 或 worktree 清理仍可进行；引导基于主 spec 开新需求
 - **scheduler.poll 跳过**：CLOSED 需求不再参与轮询（spec hash 变化也不会触发 SPEC_CHANGED）
 - **恢复**：确需重开时手动把 `requirements.json` 里该需求的 `status` 改回后重试（v1 无 reopen 命令）

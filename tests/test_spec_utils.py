@@ -350,6 +350,18 @@ class TestPerRepoCommandHelpers(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_missing_test_executables_names_what_the_environment_lacks(self):
+        with unittest.mock.patch("spec_utils.shutil.which", return_value=None):
+            self.assertEqual(
+                spec_utils.missing_test_executables([self.repo_a, self.repo_b]),
+                ["mvn"])
+
+    def test_missing_test_executables_is_empty_when_resolvable(self):
+        with unittest.mock.patch("spec_utils.shutil.which",
+                                 return_value="/usr/local/bin/mvn"):
+            self.assertEqual(
+                spec_utils.missing_test_executables([self.repo_a]), [])
+
     def test_read_test_commands_maps_abs_repo_to_cmd(self):
         cmds = read_test_commands([self.repo_a, self.repo_b])
         self.assertEqual(cmds[os.path.abspath(self.repo_a)], "mvn clean test")

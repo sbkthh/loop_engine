@@ -26,7 +26,8 @@ from constants import (DATA_DIR, MAX_MAKER_ATTEMPTS, STATUS_TABLE, SCORE,
                        MAKER_STEP0, FINAL_TEST_TIMEOUT_SECONDS, MAX_GATE_REPOS)
 from spec_utils import (compute_spec_hash, compute_spec_norm_hash,
                         compute_plan_hash, derive_plan_path, derive_spec_path,
-                        discover_modules, coerce_roots)
+                        discover_modules, coerce_roots,
+                        missing_test_executables)
 from state import StateManager  # its atomic save only — no routing logic
 from wecom_server.wecom_api import md_bold, md_color
 
@@ -1070,6 +1071,15 @@ def _read_state(root):
         return None
 
 
+def _bound_repos(root):
+    """Absolute repo paths bound to any module of the requirement at *root*."""
+    modules = (_read_state(root) or {}).get("modules", {})
+    return sorted({
+        r if os.path.isabs(r) else os.path.normpath(os.path.join(root, r))
+        for m in modules.values()
+        for r in coerce_roots(m.get("project_roots", m.get("project_root")))})
+
+
 def _blocked_module_lines(key, m):
     """One BLOCKED module as chat text: which, why, what's still open, and the
     only lever that re-drives it (「批准执行」 cannot — next() re-scans just
@@ -1188,7 +1198,7 @@ def _end_message(name, end, steps, elapsed_min, failure_detail, root,
                     f"{next_hint}")
         return (f"{head}{reason}，共 {steps} 步，耗时 {elapsed_min} 分钟。"
                 f"{next_hint}")
-    if end in ("qodercli_failed", "commit_error",
+    if end in ("qodercli_failed", "commit_error", "preflight_failed",
                "bad_next_output", "bad_commit_output"):
         detail = failure_detail or end
         label = "评分" if only_action else "执行"
@@ -1469,6 +1479,17 @@ def run_requirement(name, module=None, only_action=None, force=False):
         failure_detail = None
         prev_result = None  # previous step's result.md content, fed to next step
         end = "max_steps"
+        missing = [] if only_action else missing_test_executables(
+            _bound_repos(root))
+        if missing:
+            failure_detail = (
+                f"最终门禁要用的 {', '.join(missing)} 在当前运行环境的 PATH 里"
+                f"找不到，未开始执行。守护进程不读 shell profile：把它所在目录"
+                f"加进 launchd plist 的 PATH 并重新加载")
+            _log(f"run {name}: preflight failed, missing {missing}")
+            end = "preflight_failed"
+            return {"requirement": name, "steps": 0, "end": end,
+                    "error": failure_detail}
         while steps < MAX_TOTAL_STEPS:
             failure_detail = None  # don't leak a retried step's error into a later failure notice
             step_start = time.monotonic()

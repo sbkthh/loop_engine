@@ -76,6 +76,26 @@ class TestCreateWorktree(unittest.TestCase):
         self.assertTrue(success, msg)
         self.assertFalse(os.path.exists(os.path.join(target, ".qoder")))
 
+    def test_hung_fetch_is_bounded_and_falls_back_to_the_existing_baseline(self):
+        """The fetch is the one network call in registration: an unreachable
+        origin must cost a bounded wait and a warning, not a hung registration."""
+        from unittest import mock
+        real, seen = subprocess.run, {}
+
+        def fake(argv, **kw):
+            if argv[:2] == ["git", "fetch"]:
+                seen["timeout"] = kw.get("timeout")
+                raise subprocess.TimeoutExpired(argv, kw.get("timeout") or 0)
+            return real(argv, **kw)
+
+        target = os.path.join(self.tmp.name, "wt-hung")
+        with mock.patch("setup.subprocess.run", side_effect=fake):
+            success, msg = create_worktree(self.source, target, "test-change")
+        self.assertTrue(seen["timeout"], "fetch ran without a timeout")
+        self.assertTrue(success, msg)
+        self.assertIn("fetch 失败", msg)
+        self.assertTrue(os.path.exists(target))
+
     def test_worktree_not_git_repo(self):
         non_git = os.path.join(self.tmp.name, "notgit")
         os.makedirs(non_git)

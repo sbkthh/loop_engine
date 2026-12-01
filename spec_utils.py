@@ -4,6 +4,8 @@ import glob
 import hashlib
 import json
 import os
+import shlex
+import shutil
 import re
 
 from constants import (
@@ -320,6 +322,15 @@ def read_test_commands(project_roots):
             continue
         out[abs_repo] = read_test_command(repo)
     return out
+
+
+def missing_test_executables(project_roots):
+    """Test-command executables this process's environment cannot resolve.
+    The final gate runs them here with no shell profile, so a daemon whose
+    PATH lacks mvn only finds out after every agent step has been paid for."""
+    exes = {shlex.split(cmd)[0]
+            for cmd in read_test_commands(project_roots).values()}
+    return sorted(e for e in exes if not shutil.which(e))
 
 
 def _files_by_repo(repo_roots, files):

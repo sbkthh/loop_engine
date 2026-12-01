@@ -81,6 +81,11 @@ def _sync_local_qoder(source, target):
     return True
 
 
+# Hung-call backstop for the only network call in registration; a healthy
+# fetch of one branch takes seconds.
+FETCH_TIMEOUT_SECONDS = 120
+
+
 def create_worktree(source, target, change_id, full_branch=None):
     """Create a git worktree with a feature branch. Returns (success, msg).
 
@@ -94,8 +99,13 @@ def create_worktree(source, target, change_id, full_branch=None):
     branch = full_branch or f"feature/{change_id}"
     # Best-effort refresh so the baseline is current master, not the repo's
     # last-fetch state; offline keeps the existing ref and reports the risk.
-    fetched = subprocess.run(["git", "fetch", "origin", "master"],
-                             cwd=source, capture_output=True, text=True)
+    try:
+        fetch_ok = subprocess.run(
+            ["git", "fetch", "origin", "master"], cwd=source,
+            capture_output=True, text=True,
+            timeout=FETCH_TIMEOUT_SECONDS).returncode == 0
+    except subprocess.TimeoutExpired:
+        fetch_ok = False
     probe = subprocess.run(
         ["git", "rev-parse", "--verify", "--quiet", "origin/master"],
         cwd=source, capture_output=True, text=True)
@@ -107,7 +117,7 @@ def create_worktree(source, target, change_id, full_branch=None):
                         "origin/master"],
                        cwd=source, capture_output=True, text=True, check=True)
         synced = _sync_local_qoder(source, target)
-        warn = "" if fetched.returncode == 0 else " (警告: fetch 失败，基线可能不是最新)"
+        warn = "" if fetch_ok else " (警告: fetch 失败，基线可能不是最新)"
         note = "；已同步源仓库 .qoder 本地配置" if synced else ""
         return True, f"Worktree created at {target} on branch {branch}{warn}{note}"
     except subprocess.CalledProcessError as e:

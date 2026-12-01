@@ -171,6 +171,10 @@ class SchedulerBase(unittest.TestCase):
         scheduler.notify_pending = mock.MagicMock()
         self._notify_text_orig = scheduler.notify_text
         scheduler.notify_text = mock.MagicMock()
+        # the run preflight asks the host for mvn; tests must not depend on it
+        self._preflight = mock.patch.object(
+            scheduler, "missing_test_executables", return_value=[])
+        self._preflight.start()
         # argv comes from the backend profile; a shell-exported
         # LOOP_ENGINE_AGENT_CLI would silently retarget every spawn assertion
         self._backend = mock.patch.dict(os.environ,
@@ -179,6 +183,7 @@ class SchedulerBase(unittest.TestCase):
 
     def tearDown(self):
         self._backend.stop()
+        self._preflight.stop()
         scheduler.notify_text = self._notify_text_orig
         scheduler.notify_pending = self._notify_pending_orig
         for attr, value in self._paths.items():
@@ -959,6 +964,40 @@ class TestRun(SchedulerBase):
             log = f.read()
         self.assertIn("run req: start", log)
         self.assertIn("finished (idle)", log)
+
+    def test_run_refuses_to_start_when_the_gate_executable_is_missing(self):
+        """The final gate runs in this process's environment, not a login
+        shell: a daemon without mvn on PATH must fail before the first agent
+        step, not BLOCK after the whole chain has been paid for."""
+        root = self._register_pending("req")
+        fake = self._fake_run(next_actions=["SCORE"])
+        with mock.patch.object(scheduler, "missing_test_executables",
+                               return_value=["mvn"]) as probe, \
+                mock.patch.object(scheduler.subprocess, "run",
+                                  side_effect=fake) as spawned:
+            result = scheduler.run_requirement("req")
+
+        self.assertEqual(result["end"], "preflight_failed")
+        self.assertEqual(result["steps"], 0)
+        self.assertIn("mvn", result["error"])
+        spawned.assert_not_called()
+        self.assertEqual(probe.call_args[0][0], [root])
+        self.assertFalse(scheduler.is_locked(root))
+        last = scheduler.notify_text.call_args[0][0]
+        self.assertIn("执行失败", last)
+        self.assertIn("mvn", last)
+
+    def test_score_only_run_skips_the_gate_preflight(self):
+        # scoring never reaches the gate; a missing mvn must not stop it
+        root = self._register_pending("req")
+        fake = self._fake_run(next_actions=["SCORE"])
+        with mock.patch.object(scheduler, "missing_test_executables",
+                               return_value=["mvn"]) as probe, \
+                mock.patch.object(scheduler.subprocess, "run", side_effect=fake):
+            result = scheduler.run_requirement(
+                "req", module="c/m", only_action=scheduler.SCORE)
+        probe.assert_not_called()
+        self.assertNotEqual(result.get("end"), "preflight_failed")
 
     def test_run_threads_module_into_next(self):
         """run_requirement(name, module=...) forwards --module to every

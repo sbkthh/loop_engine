@@ -439,6 +439,53 @@ def test_module_remove_dispatches_and_reports(tmp_path, monkeypatch):
     assert not spec.exists()
 
 
+def test_spec_result_resolves_bare_name_for_a_new_module(tmp_path, monkeypatch):
+    """Splitting a spec creates a module that is not in state yet. The chat
+    prompt tells G a bare module name is fine, so registration must resolve
+    it from the spec directory instead of demanding a full change/module key."""
+    import json
+    from wecom_server import router
+    import scheduler
+
+    registry = _score_fixture(tmp_path, {"m1": "READY"})
+    root = tmp_path / "req"
+    spec = root / "openspec/changes/c/specs/new-module/spec.md"
+    spec.parent.mkdir(parents=True, exist_ok=True)
+    spec.write_text("# new module\n")
+    monkeypatch.setattr(scheduler, "is_locked", lambda root: False)
+    monkeypatch.setattr(scheduler, "poll", lambda: None)
+    monkeypatch.setattr(scheduler, "_read_registry", lambda: registry)
+    monkeypatch.setattr(router, "_audit_line", lambda *a: None)
+
+    reply = router._execute_spec_result("req", "new-module", registry, str(tmp_path))
+
+    assert "spec 变更已登记：c/new-module" in reply
+    state = json.loads((root / ".loop/state.json").read_text())
+    assert state["modules"]["c/new-module"]["status"] == "PARTIAL"
+
+
+def test_spec_result_refuses_an_ambiguous_new_module_bare_name(tmp_path, monkeypatch):
+    import json
+    from wecom_server import router
+    import scheduler
+
+    registry = _score_fixture(tmp_path, {"m1": "READY"})
+    root = tmp_path / "req"
+    for change in ("c1", "c2"):
+        spec = root / f"openspec/changes/{change}/specs/shared/spec.md"
+        spec.parent.mkdir(parents=True, exist_ok=True)
+        spec.write_text("# shared\n")
+    monkeypatch.setattr(scheduler, "is_locked", lambda root: False)
+
+    reply = router._execute_spec_result("req", "shared", registry, str(tmp_path))
+
+    assert "多个" in reply
+    assert "c1/shared" in reply and "c2/shared" in reply
+    state = json.loads((root / ".loop/state.json").read_text())
+    assert "c1/shared" not in state["modules"]
+    assert "c2/shared" not in state["modules"]
+
+
 def test_module_remove_blocked_in_group(tmp_path, monkeypatch):
     from wecom_server import router
 

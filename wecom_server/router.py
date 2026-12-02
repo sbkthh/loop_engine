@@ -958,10 +958,27 @@ def _execute_spec_result(name, module_key, registry, data_dir):
     try:
         module_key = _resolve_module_key(st, module_key)
     except ValueError as e:
-        # New module: auto-complete can't know it, but a full
-        # change_id/module_name key with an existing spec file is valid.
+        # New module: state has no key to auto-complete from. A bare name is
+        # still the chat contract, so resolve it from existing spec files;
+        # a full change_id/module_name key remains valid as before.
         if "/" not in module_key:
-            return str(e)
+            if not _MODULE_SEGMENT_RE.fullmatch(module_key):
+                return str(e)
+            candidates = []
+            for path in glob.glob(os.path.join(root, spec_utils.SPEC_GLOB)):
+                parts = os.path.relpath(path, root).split(os.sep)
+                if len(parts) == 6 and parts[-1] == "spec.md" \
+                        and parts[-2] == module_key:
+                    candidates.append(f"{parts[2]}/{parts[4]}")
+            candidates = sorted(set(candidates))
+            if len(candidates) == 1:
+                module_key = candidates[0]
+            elif len(candidates) > 1:
+                return (f"模块名 {module_key} 对应多个模块"
+                        f"（{'、'.join(candidates)}），请使用完整 "
+                        "change_id/module_name")
+            else:
+                return str(e)
         change_id, module_name = module_key.split("/", 1)
         if not _MODULE_SEGMENT_RE.fullmatch(change_id) or \
                 not _MODULE_SEGMENT_RE.fullmatch(module_name):

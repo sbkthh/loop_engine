@@ -502,9 +502,6 @@ class StateMachine:
             return {"error": refusal}
         self._execute_synced(state, module_key, module)
         passed = module["status"] == SYNCED
-        if passed:
-            for stale in ("block_reason", "block_kind", "block_fingerprint"):
-                module.pop(stale, None)
         self._trace(state, "REGATE", module_key,
                     f"gate re-run -> {module['status']}",
                     "✅" if passed else "❌")
@@ -819,6 +816,9 @@ class StateMachine:
                                f"{important} important，"
                                f"{MAX_REVIEW_FIX_CYCLES} 轮修复未清零",
                                "review_exhausted")
+        # A clean review supersedes the previous round's findings. Keeping them
+        # makes a SYNCED module read as still-broken to anyone inspecting state.
+        module.pop("review_issues", None)
         return _SYNCED
 
     def _commit_code_review_fix(self, state, key, module, text):
@@ -963,6 +963,8 @@ class StateMachine:
             module["ever_synced"] = True
         module["status"] = SYNCED
         module["last_synced"] = datetime.datetime.now().isoformat()
+        for stale in ("block_reason", "block_kind", "block_fingerprint"):
+            module.pop(stale, None)
         self._audit(state, key, f"{prev_status}->{SYNCED}")
         trail = state.get("audit_trail", [])
         if len(trail) > AUDIT_RETENTION:

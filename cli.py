@@ -124,6 +124,8 @@ def cmd_set_status(args):
         # failure; a spec edit leaving BLOCKED resets them the same way
         state["modules"][key]["maker_attempt"] = 0
         state["modules"][key]["review_fix_attempt"] = 0
+        for stale in ("block_reason", "block_kind", "block_fingerprint"):
+            state["modules"][key].pop(stale, None)
     if state["current"].get("module") == key:
         StateManager.clear_current(state)
     sm.save(state)

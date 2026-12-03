@@ -620,6 +620,35 @@ class TestMachineFullRoundTrip(unittest.TestCase):
             state, self.key, module, json.dumps({"issues": []}))
         self.assertEqual(r, "_SYNCED_")
 
+    def test_clean_code_review_clears_stale_review_issues(self):
+        # pc-receipt-control: the 10:29 review's findings stayed in state after
+        # the 10:38 review came back clean, so G reported fixed code as broken.
+        self._init_module_ready()
+        machine = StateMachine(self.root)
+        state = StateManager(self.root).load()
+        module = state["modules"][self.key]
+        module["review_issues"] = [
+            {"severity": "important", "text": "Foo.java:12 — already fixed"}]
+        r = machine._commit_code_review(
+            state, self.key, module, json.dumps({"issues": []}))
+        self.assertEqual(r, "_SYNCED_")
+        self.assertFalse(module.get("review_issues"))
+
+    def test_synced_clears_stale_block_fields(self):
+        self._init_module_ready()
+        machine = StateMachine(self.root)
+        state = StateManager(self.root).load()
+        module = state["modules"][self.key]
+        module["status"] = SYNCED
+        module["maker_attempt"] = 1
+        module["block_reason"] = "code review 仍有 0 critical/1 important"
+        module["block_kind"] = "review_exhausted"
+        module["block_fingerprint"] = {"/repo": "deadbeef"}
+        machine._execute_synced(state, self.key, module)
+        self.assertEqual(module["status"], SYNCED)
+        for stale in ("block_reason", "block_kind", "block_fingerprint"):
+            self.assertNotIn(stale, module)
+
     def test_bedrock_tripwire_refuses_synced_from_code_edit(self):
         """Structural guard: even if a code-editing handler regressed to
         returning _SYNCED, commit() refuses the merge and blocks instead of
@@ -2021,6 +2050,25 @@ class TestCliSetStatus(unittest.TestCase):
     def test_set_status_between_live_states_keeps_the_retry_budget(self):
         m = self._set_status_from("PARTIAL", "READY")
         self.assertEqual((m["maker_attempt"], m["review_fix_attempt"]), (3, 2))
+
+    def test_set_status_out_of_blocked_clears_the_block_record(self):
+        from cli import cmd_set_status
+        import argparse
+        machine = StateMachine(self.root)
+        machine.next()
+        sm = StateManager(self.root)
+        state = sm.load()
+        m = state["modules"][self.key]
+        m["status"] = "BLOCKED"
+        m["block_reason"] = "code review 仍有 0 critical/1 important"
+        m["block_kind"] = "review_exhausted"
+        m["block_fingerprint"] = {"/repo": "deadbeef"}
+        sm.save(state)
+        cmd_set_status(argparse.Namespace(
+            root=self.root, module=self.key, status="PARTIAL"))
+        m = sm.load()["modules"][self.key]
+        for stale in ("block_reason", "block_kind", "block_fingerprint"):
+            self.assertNotIn(stale, m)
 
     def test_set_status_invalid_status(self):
         from cli import cmd_set_status

@@ -79,12 +79,25 @@ class TestMakerStep0Scope(unittest.TestCase):
 
     def test_resolved_baseline_becomes_the_diff_target(self):
         prev, path = self._place_baseline("导出 19 列")
-        out = build(MAKER_STEP0, "chg1/m1", self._module(prev), self.root)
+        m = self._module(prev)
+        m["ever_synced"] = True
+        out = build(MAKER_STEP0, "chg1/m1", m, self.root)
         ins = out["directives"]["instructions"]
         self.assertIn("ONLY the current spec change", ins)
         self.assertIn("OUT OF SCOPE", ins)
         self.assertIn("do NOT list them as tasks", ins)
         self.assertIn("context.prev_spec_path", ins)
+        self.assertEqual(out["directives"]["context"]["prev_spec_path"], path)
+
+    def test_never_synced_module_plans_the_whole_spec_despite_a_baseline(self):
+        # pc-receipt-control: five spec edits before the first run left a
+        # resolvable text baseline, so the delta scope declared 141 of 145
+        # lines already delivered while the branch had no code at all.
+        prev, path = self._place_baseline("导出 19 列")
+        out = build(MAKER_STEP0, "chg1/m1", self._module(prev), self.root)
+        ins = out["directives"]["instructions"]
+        self.assertIn("Scope: the WHOLE spec", ins)
+        self.assertNotIn("OUT OF SCOPE", ins)
         self.assertEqual(out["directives"]["context"]["prev_spec_path"], path)
 
     def test_unresolvable_baseline_plans_the_whole_spec(self):

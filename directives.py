@@ -154,7 +154,11 @@ def build(action, module_key, module, root_dir=".", rejected_drafts=None,
 
     elif action == MAKER_STEP0:
         d["plan_path"] = plan_path
-        if prev_spec_path:
+        # ever_synced, not the baseline's existence, decides delta vs whole:
+        # spec edits before a module's first run leave a diffable text baseline
+        # while no code was ever delivered, and scoping to that diff declares
+        # the untouched clauses already shipped.
+        if prev_spec_path and module.get("ever_synced"):
             scope = (
                 "Scope: ONLY the current spec change. Diff the spec against "
                 "`context.prev_spec_path` (the previous version, its md5 "
@@ -167,14 +171,21 @@ def build(action, module_key, module, root_dir=".", rejected_drafts=None,
                 "independently.\n"
             )
         else:
+            reason = (
+                "this module has never reached SYNCED, so a previous spec "
+                "version on disk is only a text baseline — unchanged wording "
+                "is NOT evidence that any of it was delivered"
+                if prev_spec_path else
+                "context.prev_spec_path is empty, so no previous spec version "
+                "is recoverable and the delta of this change cannot be "
+                "established")
             scope = (
-                "Scope: the WHOLE spec. context.prev_spec_path is empty, so no "
-                "previous spec version is recoverable and the delta of this "
-                "change cannot be established. The out-of-scope exemption does "
-                "NOT apply without a known delta: plan every spec requirement "
+                "Scope: the WHOLE spec — " + reason + ". The out-of-scope "
+                "exemption does NOT apply: plan every spec requirement "
                 "against the current code, including gaps a previous round "
-                "left open. State '基线不可得，按全量 spec 规划' in the plan's "
-                "§0 so the reviewer can tell why this run is broad.\n"
+                "left open. State '按全量 spec 规划（基线不可得或从未交付）' in "
+                "the plan's §0 so the reviewer can tell why this run is "
+                "broad.\n"
             )
         d["instructions"] = (
             "Planning Mode. Read the spec file and AGENTS.md.\n"

@@ -388,7 +388,8 @@ def test_recent_requirement_scoped_per_user(monkeypatch):
 
 
 def test_system_state_snapshot_lists_partial_modules(tmp_path):
-    """PARTIAL modules appear in the shared snapshot; SYNCED ones do not."""
+    """PARTIAL modules carry their status; SYNCED ones are named as SYNCED
+    (never listed among the unsynced)."""
     from wecom_server import router
     import json
     root = tmp_path / "proj"
@@ -402,7 +403,28 @@ def test_system_state_snapshot_lists_partial_modules(tmp_path):
     snap = router._system_state_snapshot([{"name": "reqA", "root": str(root)}])
     assert "reqA" in snap
     assert "c/a:PARTIAL" in snap
-    assert "c/b" not in snap
+    assert "已 SYNCED b" in snap
+    assert "c/b:" not in snap
+
+
+def test_system_state_snapshot_names_the_synced_modules_too(tmp_path):
+    """A SYNCED module used to be expressed by ABSENCE from the unsynced list,
+    leaving room for a long resumed session to answer from stale memory (G
+    called a module SYNCED at 13:34 'READY, 未实现' and advised against pushing
+    verified code). Naming it makes the injected fact contradict that memory."""
+    from wecom_server import router
+    import json
+    root = tmp_path / "proj"
+    (root / ".loop").mkdir(parents=True)
+    (root / ".loop" / "state.json").write_text(json.dumps({
+        "modules": {
+            "c/pc-receipt-control": {"status": "SYNCED"},
+            "c/rf-unbox-v2": {"status": "PARTIAL"},
+        }
+    }))
+    snap = router._system_state_snapshot([{"name": "reqA", "root": str(root)}])
+    assert "已 SYNCED pc-receipt-control" in snap
+    assert "c/rf-unbox-v2:PARTIAL" in snap
 
 
 def _snapshot_root(tmp_path):
@@ -455,10 +477,11 @@ def test_system_state_snapshot_never_calls_unsynced_modules_synced(tmp_path):
         }
     }))
     snap = router._system_state_snapshot([{"name": "reqA", "root": str(root)}])
-    assert "已 SYNCED" not in snap
     assert "c/a:BLOCKED" in snap
     assert "c/b:READY" in snap
-    assert "c/c" not in snap
+    assert "已 SYNCED c" in snap
+    assert "已 SYNCED a" not in snap
+    assert "已 SYNCED b" not in snap
 
 
 def test_system_state_snapshot_lists_all_synced_unclosed(tmp_path):

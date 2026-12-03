@@ -1431,8 +1431,14 @@ def _system_state_snapshot(registry):
                       if m.get("status") != "SYNCED")
         total = len(st.get("modules", {}))
         if mods:
+            # Name the SYNCED ones too: absence from the unsynced list let a
+            # long resumed session answer from stale memory instead.
+            done = sorted(key.split("/", 1)[-1]
+                          for key, m in st.get("modules", {}).items()
+                          if m.get("status") == "SYNCED")
+            synced = f"，已 SYNCED {', '.join(done)}" if done else ""
             lines.append(f"- {name}：未结项（{total} 个模块，"
-                         f"未同步 {', '.join(mods)}）{run}")
+                         f"未同步 {', '.join(mods)}{synced}）{run}")
         elif total:
             lines.append(f"- {name}：未结项（全部 {total} 个模块已 SYNCED）{run}")
         else:

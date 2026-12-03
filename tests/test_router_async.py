@@ -67,6 +67,26 @@ def test_system_prompt_has_prd_bootstrap_rules():
         "G sessions must audit-trail every Edit/Write"
 
 
+def test_system_prompt_binds_status_claims_to_live_facts():
+    """G answered a 提交推送代码 request from a 4-month resumed session: it
+    called a module SYNCED at 13:34 'READY, 未实现' and advised against pushing
+    verified code, while the injected block was already correct. gray_list /
+    score_view already prove the fix shape — the backend owns the fact, the
+    model may not narrate it from memory."""
+    from wecom_server import router
+
+    p = router._LLM_SYSTEM_PROMPT
+    assert "Status authority rule" in p
+    assert "never from earlier turns" in p, \
+        "G must be told a resumed session's status memories are superseded"
+    assert "THIS turn" in p, \
+        "G must read live state in the current turn before asserting status"
+    assert "提交推送代码" in p, \
+        "the concrete failure (volunteering stale review gaps) must be named"
+    assert "View requests (灰名单/评分详情) still MUST use their own action" in p, \
+        "the new rule must not license reading state.json for view requests"
+
+
 def test_audit_settings_include_mr_guard_when_present(tmp_path):
     """WeCom --settings must carry the MR target-branch guard next to the
     audit hook: whether --settings merges or replaces user settings must not

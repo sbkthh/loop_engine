@@ -1694,6 +1694,28 @@ class TestMachineFullRoundTrip(unittest.TestCase):
         r = StateMachine(self.root).next()
         self.assertEqual(r["action"], "CLASSIFY_CHANGE")
 
+    def test_record_spec_change_records_whether_the_baseline_was_delivered(self):
+        """A spec version registered while the module is still PARTIAL was never
+        implemented; the next run must not treat it as a delta baseline. The
+        flag is recomputed on every registration."""
+        from machine import record_spec_change
+        sm = StateManager(self.root)
+        state = sm.init_state()
+        StateManager.add_module(state, self.key, "test-change", "test-module",
+                                spec_hash="old")
+        module = state["modules"][self.key]
+        module["status"] = SYNCED
+        module["ever_synced"] = True
+
+        record_spec_change(state, self.key, module, "new")
+        self.assertEqual(module["prev_spec_hash"], "old")
+        self.assertTrue(module["prev_spec_was_synced"])
+
+        # Second edit before the first one ever ran: status is PARTIAL now.
+        record_spec_change(state, self.key, module, "newer")
+        self.assertEqual(module["prev_spec_hash"], "new")
+        self.assertFalse(module["prev_spec_was_synced"])
+
     def test_cosmetic_spec_change_skips_loop(self):
         """Comment/format-only spec edit: hashes refreshed, stays SYNCED,
         no CLASSIFY_CHANGE routing."""

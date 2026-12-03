@@ -157,8 +157,12 @@ def build(action, module_key, module, root_dir=".", rejected_drafts=None,
         # ever_synced, not the baseline's existence, decides delta vs whole:
         # spec edits before a module's first run leave a diffable text baseline
         # while no code was ever delivered, and scoping to that diff declares
-        # the untouched clauses already shipped.
-        if prev_spec_path and module.get("ever_synced"):
+        # the untouched clauses already shipped. prev_spec_was_synced extends
+        # that to rapid consecutive edits: a version registered while PARTIAL
+        # was never implemented either, so its rules are in scope, not
+        # "prev window deviations".
+        if (prev_spec_path and module.get("ever_synced")
+                and module.get("prev_spec_was_synced")):
             scope = (
                 "Scope: ONLY the current spec change. Diff the spec against "
                 "`context.prev_spec_path` (the previous version, its md5 "
@@ -171,14 +175,21 @@ def build(action, module_key, module, root_dir=".", rejected_drafts=None,
                 "independently.\n"
             )
         else:
-            reason = (
-                "this module has never reached SYNCED, so a previous spec "
-                "version on disk is only a text baseline — unchanged wording "
-                "is NOT evidence that any of it was delivered"
-                if prev_spec_path else
-                "context.prev_spec_path is empty, so no previous spec version "
-                "is recoverable and the delta of this change cannot be "
-                "established")
+            if not prev_spec_path:
+                reason = ("context.prev_spec_path is empty, so no previous spec "
+                          "version is recoverable and the delta of this change "
+                          "cannot be established")
+            elif not module.get("ever_synced"):
+                reason = ("this module has never reached SYNCED, so a previous "
+                          "spec version on disk is only a text baseline — "
+                          "unchanged wording is NOT evidence that any of it "
+                          "was delivered")
+            else:
+                reason = ("the baseline version was registered but never "
+                          "delivered: the module was still un-SYNCED when that "
+                          "version was recorded, so its rules were never "
+                          "implemented — unchanged wording in the baseline is "
+                          "NOT evidence that any of it shipped")
             scope = (
                 "Scope: the WHOLE spec — " + reason + ". The out-of-scope "
                 "exemption does NOT apply: plan every spec requirement "

@@ -81,6 +81,7 @@ class TestMakerStep0Scope(unittest.TestCase):
         prev, path = self._place_baseline("导出 19 列")
         m = self._module(prev)
         m["ever_synced"] = True
+        m["prev_spec_was_synced"] = True  # baseline version was implemented
         out = build(MAKER_STEP0, "chg1/m1", m, self.root)
         ins = out["directives"]["instructions"]
         self.assertIn("ONLY the current spec change", ins)
@@ -108,6 +109,30 @@ class TestMakerStep0Scope(unittest.TestCase):
         self.assertEqual(out["directives"]["context"]["prev_spec_path"], "")
         self.assertIn("Scope: the WHOLE spec", ins)
         self.assertNotIn("OUT OF SCOPE", ins)
+
+    def test_baseline_registered_but_never_delivered_plans_the_whole_spec(self):
+        """Rapid consecutive spec edits: the module HAS delivered code before,
+        but the immediate baseline version was registered while PARTIAL and
+        never implemented. Treating its rules as 'prev window deviations'
+        pushed every changed rule out of the plan and into the gray list."""
+        prev, _ = self._place_baseline("导出 19 列")
+        m = self._module(prev)
+        m["ever_synced"] = True
+        m["prev_spec_was_synced"] = False
+        out = build(MAKER_STEP0, "chg1/m1", m, self.root)
+        ins = out["directives"]["instructions"]
+        self.assertIn("Scope: the WHOLE spec", ins)
+        self.assertNotIn("OUT OF SCOPE", ins)
+        self.assertIn("never delivered", ins)
+
+    def test_delivered_baseline_keeps_the_delta_scope(self):
+        prev, _ = self._place_baseline("导出 19 列")
+        m = self._module(prev)
+        m["ever_synced"] = True
+        m["prev_spec_was_synced"] = True
+        out = build(MAKER_STEP0, "chg1/m1", m, self.root)
+        self.assertIn("ONLY the current spec change",
+                      out["directives"]["instructions"])
 
     def test_maker_step0_prev_hash_empty_when_absent(self):
         m = self._module()

@@ -148,8 +148,15 @@ def record_spec_change(state, key, module, new_hash, new_norm_hash=None):
     resume checkpoint to the entry action. Returns that action.
     """
     old_hash = module.get("spec_hash")
+    # Whether the version now becoming the delta baseline was actually
+    # implemented. Rapid consecutive edits register a PARTIAL spec that no
+    # MAKER ever ran against; its rules must not become "prev window"
+    # deviations in the next plan.
+    baseline_delivered = module.get("status") == SYNCED
     module["prev_spec_hash"] = (
         old_hash if old_hash and old_hash != new_hash else None)
+    module["prev_spec_was_synced"] = bool(
+        module["prev_spec_hash"] and baseline_delivered)
     module["spec_hash"] = new_hash
     if new_norm_hash:
         module["spec_norm_hash"] = new_norm_hash

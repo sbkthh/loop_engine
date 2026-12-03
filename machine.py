@@ -5,6 +5,8 @@ import sys
 import json
 import re
 import shlex
+import shutil
+import time
 import logging
 import datetime
 import subprocess
@@ -776,6 +778,18 @@ class StateMachine:
         # follow-up CHECKER/scan compare against the new spec instead of
         # a stale hash
         self._refresh_spec_hashes(module)
+        # Archive the version ALIGN_DOCS just wrote. It becomes the next
+        # change's prev_spec_hash, and this edit goes through no registration,
+        # so without a copy here that baseline is unresolvable forever and
+        # CLASSIFY_CHANGE falls back to 重量 for every later change.
+        spec_path = derive_spec_path(
+            module["change_id"], module["module_name"], self.root_dir)
+        if os.path.isfile(spec_path):
+            backup_dir = os.path.join(self.root_dir, ".loop", "backup")
+            os.makedirs(backup_dir, exist_ok=True)
+            shutil.copy2(spec_path, os.path.join(
+                backup_dir,
+                f"spec-{module['module_name']}-{int(time.time())}.md"))
         return CHECKER
 
     def _block(self, state, action, key, module, reason, kind,

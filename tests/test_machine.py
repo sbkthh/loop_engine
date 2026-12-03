@@ -620,6 +620,27 @@ class TestMachineFullRoundTrip(unittest.TestCase):
             state, self.key, module, json.dumps({"issues": []}))
         self.assertEqual(r, "_SYNCED_")
 
+    def test_align_docs_archives_the_spec_version_it_produced(self):
+        # ALIGN_DOCS rewrites spec.md inside the loop without a registration,
+        # so its version never reached .loop/backup. The next spec edit then
+        # recorded a prev_spec_hash with no file, and CLASSIFY_CHANGE's
+        # "baseline unavailable => 重量" rule forced a full round for a one-line
+        # change (pc-receipt-control, 2026-12-03 11:26).
+        from spec_utils import find_spec_baseline
+        self._init_module_ready()
+        machine = StateMachine(self.root)
+        state = StateManager(self.root).load()
+        module = state["modules"][self.key]
+        spec_path = os.path.join(
+            self.root, "openspec/changes/test-change/specs/test-module/spec.md")
+        with open(spec_path, "w", encoding="utf-8") as f:
+            f.write("aligned by ALIGN_DOCS\n")
+        r = machine._commit_align_docs(state, self.key, module, json.dumps({
+            "status": "SUCCESS", "updated_files": [spec_path]}))
+        self.assertEqual(r, "CHECKER")
+        self.assertTrue(find_spec_baseline(
+            self.root, "test-module", module["spec_hash"]))
+
     def test_clean_code_review_clears_stale_review_issues(self):
         # pc-receipt-control: the 10:29 review's findings stayed in state after
         # the 10:38 review came back clean, so G reported fixed code as broken.

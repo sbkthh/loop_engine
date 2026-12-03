@@ -86,6 +86,44 @@ def _sync_local_qoder(source, target):
 FETCH_TIMEOUT_SECONDS = 120
 
 
+def _publish_branch(target, branch):
+    """Push the new branch and point its upstream at origin/<branch>.
+
+    `worktree add -b … origin/master` leaves the branch tracking origin/master
+    (git's branch.autoSetupMerge), which aims `git pull` and git's own push hint
+    at master. So even a failed push must remove that wrong upstream.
+    """
+    try:
+        pushed = subprocess.run(
+            ["git", "push", "-u", "origin", branch], cwd=target,
+            capture_output=True, text=True,
+            timeout=FETCH_TIMEOUT_SECONDS).returncode == 0
+    except subprocess.TimeoutExpired:
+        pushed = False
+    if pushed:
+        return f"；已推送并跟踪 origin/{branch}"
+    # A re-added project reuses a branch name that already exists remotely:
+    # adopt it as upstream rather than forcing over someone else's commits.
+    try:
+        subprocess.run(["git", "fetch", "origin", branch], cwd=target,
+                       capture_output=True, text=True,
+                       timeout=FETCH_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        pass
+    if subprocess.run(
+            ["git", "rev-parse", "--verify", "--quiet", f"origin/{branch}"],
+            cwd=target, capture_output=True, text=True).returncode == 0:
+        subprocess.run(["git", "branch", "--set-upstream-to",
+                        f"origin/{branch}", branch], cwd=target,
+                       capture_output=True, text=True)
+        return (f"（警告: 推送失败，远程已有 origin/{branch}，已改为跟踪它；"
+                f"本地基线仍是 origin/master，合并前先核对差异）")
+    subprocess.run(["git", "branch", "--unset-upstream", branch], cwd=target,
+                   capture_output=True, text=True)
+    return ("（警告: 分支推送失败，已解除 upstream 以免误推 master；"
+            f"请手动 git push -u origin {branch}）")
+
+
 def create_worktree(source, target, change_id, full_branch=None):
     """Create a git worktree with a feature branch. Returns (success, msg).
 
@@ -117,9 +155,11 @@ def create_worktree(source, target, change_id, full_branch=None):
                         "origin/master"],
                        cwd=source, capture_output=True, text=True, check=True)
         synced = _sync_local_qoder(source, target)
+        published = _publish_branch(target, branch)
         warn = "" if fetch_ok else " (警告: fetch 失败，基线可能不是最新)"
         note = "；已同步源仓库 .qoder 本地配置" if synced else ""
-        return True, f"Worktree created at {target} on branch {branch}{warn}{note}"
+        return True, (f"Worktree created at {target} on branch {branch}"
+                      f"{warn}{published}{note}")
     except subprocess.CalledProcessError as e:
         return False, e.stderr
 

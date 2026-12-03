@@ -130,6 +130,76 @@ class TestCreateWorktree(unittest.TestCase):
         self.assertNotEqual(rev(target, "HEAD"), rev(self.source, "HEAD"))
         self.assertTrue(os.path.exists(os.path.join(target, "m2.txt")))
 
+    def _upstream_merge(self, repo, branch):
+        return subprocess.run(
+            ["git", "config", "--get", f"branch.{branch}.merge"],
+            cwd=repo, capture_output=True, text=True).stdout.strip()
+
+    def test_new_branch_tracks_its_own_remote_branch_not_master(self):
+        """`worktree add -b … origin/master` makes git set the new branch's
+        upstream to origin/master (branch.autoSetupMerge), so `git pull` merges
+        master into the feature branch and git's own push hint aims at master."""
+        target = os.path.join(self.tmp.name, "wt-upstream")
+        success, msg = create_worktree(self.source, target, "test-change")
+        self.assertTrue(success, msg)
+        self.assertEqual(self._upstream_merge(target, "feature/test-change"),
+                         "refs/heads/feature/test-change")
+        pushed = subprocess.run(
+            ["git", "ls-remote", "--heads", "origin", "feature/test-change"],
+            cwd=target, capture_output=True, text=True).stdout.strip()
+        self.assertTrue(pushed, "branch was not pushed to origin")
+
+    def test_failed_push_never_leaves_the_branch_tracking_master(self):
+        """Offline registration must still yield a worktree, but a branch
+        pointing at origin/master is a live mis-push/mis-pull hazard."""
+        from unittest import mock
+        real = subprocess.run
+
+        def fake(argv, **kw):
+            if argv[:2] == ["git", "push"]:
+                raise subprocess.TimeoutExpired(argv, kw.get("timeout") or 0)
+            return real(argv, **kw)
+
+        target = os.path.join(self.tmp.name, "wt-nopush")
+        with mock.patch("setup.subprocess.run", side_effect=fake):
+            success, msg = create_worktree(self.source, target, "test-change")
+        self.assertTrue(success, msg)
+        self.assertNotEqual(self._upstream_merge(target, "feature/test-change"),
+                            "refs/heads/master")
+        self.assertIn("推送", msg)
+
+    def test_existing_remote_branch_is_adopted_without_force_push(self):
+        """Re-adding a project reuses a branch name that already exists on the
+        remote with other commits: adopt it as upstream, never overwrite it."""
+        branch = "feature/test-change"
+        subprocess.run(["git", "push", "-q", "origin", f"master:{branch}"],
+                       cwd=self.source, capture_output=True, check=True)
+        clone = os.path.join(self.tmp.name, "other-dev")
+        subprocess.run(["git", "clone", "-q", "-b", branch,
+                        self.source + "-remote.git", clone], check=True)
+        subprocess.run(["git", "config", "user.email", "o@o.com"], cwd=clone)
+        subprocess.run(["git", "config", "user.name", "O"], cwd=clone)
+        with open(os.path.join(clone, "other.txt"), "w") as f:
+            f.write("other dev work\n")
+        subprocess.run(["git", "add", "."], cwd=clone, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "other"],
+                       cwd=clone, capture_output=True, check=True)
+        subprocess.run(["git", "push", "-q", "origin", branch],
+                       cwd=clone, capture_output=True, check=True)
+        def remote_tip():
+            return subprocess.run(
+                ["git", "--git-dir", self.source + "-remote.git",
+                 "rev-parse", f"refs/heads/{branch}"],
+                capture_output=True, text=True).stdout.strip()
+
+        before = remote_tip()
+        target = os.path.join(self.tmp.name, "wt-existing")
+        success, msg = create_worktree(self.source, target, "test-change")
+        self.assertTrue(success, msg)
+        self.assertEqual(self._upstream_merge(target, branch),
+                         f"refs/heads/{branch}")
+        self.assertEqual(remote_tip(), before, "remote branch was overwritten")
+
     def test_worktree_requires_origin_master(self):
         """A repo without origin/master fails loudly instead of silently
         baselining on HEAD."""

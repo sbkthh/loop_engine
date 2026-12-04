@@ -1,3 +1,8 @@
+---
+name: manual-loop
+description: Drive the loop by hand instead of via the scheduler, holding the scheduler lock. Use when the user says "主动执行" or asks to run loop_engine next step by step.
+---
+
 # Manual Loop Execution
 
 When driving the loop manually (user says "主动执行" or asks to run next/commit step by step):

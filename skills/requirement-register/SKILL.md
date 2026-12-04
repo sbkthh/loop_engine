@@ -1,3 +1,8 @@
+---
+name: requirement-register
+description: Register a requirement from a PRD and manage its projects. Use when the user asks to register or add a requirement, to add a project to an existing requirement, or to author a module spec that must inherit a main-spec baseline.
+---
+
 # Requirement Registration & Spec Management
 
 When the user asks to register a new requirement from a PRD:

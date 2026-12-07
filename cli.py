@@ -1019,9 +1019,9 @@ def cmd_self_install(args):
     if not os.path.exists(shim_path):
         with open(shim_path, "w") as f:
             f.write("#!/bin/bash\n")
-            f.write(f'exec python3 "{engine_dir}/__main__.py" "$@"\n')
+            f.write(f'exec "{sys.executable}" "{engine_dir}/__main__.py" "$@"\n')
         os.chmod(shim_path, 0o755)
-        print(f"Shim: {shim_path}")
+        print(f"Shim: {shim_path} -> {sys.executable}")
     else:
         print(f"Shim: {shim_path} (already exists)")
     # 3. Data directory

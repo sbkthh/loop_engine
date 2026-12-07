@@ -22,6 +22,7 @@ behaviour is unchanged by importing this module).
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 from functools import lru_cache
@@ -467,6 +468,34 @@ def session_dirs():
     filtered by the active one: a machine that switched backends would leave
     the previous backend's jsonl files growing without bound."""
     return [os.path.expanduser(p["sessions"]) for p in _BACKENDS.values()]
+
+
+# A -D whose key names a credential. A false positive is harmless: the value
+# still reaches the test process through the env, just under a placeholder name.
+_SECRET_KEY_RE = re.compile(
+    r"-D([\w.\-]*(?:access[-_]?key|secret[-_]?key|api[-_]?key|password|passwd"
+    r"|secret|token|credential)[\w.\-]*)=(\S+)", re.IGNORECASE)
+
+
+def redact_secrets(*texts):
+    """([text with ${LOOP_SECRET_n} placeholders], {name: value} for the spawn env).
+
+    The argv carries the directives, so a credential left in a test command is
+    readable in ps and ships to the model provider. Placeholders expand in the
+    agent's shell, so the test process still receives the real value. All texts
+    share one env map — redacting them separately would let two different
+    values claim the same placeholder name."""
+    env, by_value = {}, {}
+
+    def sub(m):
+        value = m.group(2)
+        name = by_value.get(value)
+        if name is None:
+            name = by_value[value] = f"LOOP_SECRET_{len(by_value) + 1}"
+            env[name] = value
+        return f"-D{m.group(1)}=${{{name}}}"
+
+    return [_SECRET_KEY_RE.sub(sub, t) for t in texts], env
 
 
 def build_cmd(root, sid, system_prompt, user_text, action=None):

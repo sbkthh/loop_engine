@@ -1251,11 +1251,12 @@ def _repair_result(root, sid, detail, action=None):
     turn used, which is otherwise invisible to whoever set the file up.
     """
     try:
-        cmd = agent_cli.build_cmd(
-            root, sid, _REPAIR_PROMPT.format(detail=detail),
-            "Rewrite .loop/result.md with the required JSON object", action)
+        (sys_prompt, user_text), secrets = agent_cli.redact_secrets(
+            _REPAIR_PROMPT.format(detail=detail),
+            "Rewrite .loop/result.md with the required JSON object")
+        cmd = agent_cli.build_cmd(root, sid, sys_prompt, user_text, action)
         q = subprocess.run(
-            cmd, cwd=root,
+            cmd, cwd=root, env={**os.environ, **secrets},
             capture_output=True, text=True, timeout=STEP_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
         _log("repair: qodercli timed out")
@@ -1680,14 +1681,16 @@ def run_requirement(name, module=None, only_action=None, force=False):
                 for stale in (result_path, archive_path):
                     if os.path.exists(stale):
                         os.unlink(stale)
-                cmd = agent_cli.build_cmd(root, sid, LOOP_AGENT_PROMPT,
-                                          json.dumps(payload), action)
+                (sys_prompt, user_text), secrets = agent_cli.redact_secrets(
+                    LOOP_AGENT_PROMPT, json.dumps(payload))
+                cmd = agent_cli.build_cmd(root, sid, sys_prompt, user_text,
+                                          action)
                 # cwd=root: the codegraph MCP child inherits this process's OS
                 # cwd (not the CLI's --cwd), so leaving it unset makes the MCP
                 # server boot in the daemon's loop_engine dir and index the
                 # wrong repo. Pin the OS cwd to the target project root.
                 q = subprocess.run(
-                    cmd, cwd=root,
+                    cmd, cwd=root, env={**os.environ, **secrets},
                     capture_output=True, text=True,
                     timeout=STEP_TIMEOUT_SECONDS)
             except subprocess.TimeoutExpired:

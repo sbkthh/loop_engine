@@ -2,6 +2,7 @@
 (build_cmd) and the WeCom chat turn (build_chat_cmd + clean_reply)."""
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -20,6 +21,39 @@ def _default_env():
     env = {k: v for k, v in os.environ.items()
            if not k.startswith("LOOP_ENGINE_")}
     return mock.patch.dict(os.environ, env, clear=True)
+
+
+class RedactSecretsTest(unittest.TestCase):
+    def test_credential_leaves_the_argv_but_reaches_the_env(self):
+        """A -D credential must not survive into the argv the agent reads, yet
+        the shell must still hand the test process the original value."""
+        cmd = ("mvn clean test -Dspring.cloud.nacos.config.access-key=AK123"
+               " -Dspring.cloud.nacos.config.secret-key=SK456"
+               " -Dspring.cloud.nacos.config.namespace=NS789")
+        (red,), env = agent_cli.redact_secrets(cmd)
+
+        self.assertNotIn("AK123", red)
+        self.assertNotIn("SK456", red)
+        self.assertIn("-Dspring.cloud.nacos.config.namespace=NS789", red)
+        self.assertEqual(env, {"LOOP_SECRET_1": "AK123",
+                               "LOOP_SECRET_2": "SK456"})
+
+        out = subprocess.run(
+            ["sh", "-c", 'eval "set -- $CMD"; printf "%s" "$*"'],
+            env={**os.environ, **env, "CMD": red},
+            capture_output=True, text=True)
+        self.assertEqual(out.stdout, cmd)
+
+    def test_same_value_shares_one_placeholder(self):
+        """config and discovery reuse one AK; two names for it would let a
+        later text claim the first placeholder."""
+        (a, b), env = agent_cli.redact_secrets(
+            "-Dx.access-key=SAME -Dy.access-key=SAME",
+            "-Dz.access-key=OTHER")
+        self.assertEqual(a, "-Dx.access-key=${LOOP_SECRET_1}"
+                            " -Dy.access-key=${LOOP_SECRET_1}")
+        self.assertEqual(b, "-Dz.access-key=${LOOP_SECRET_2}")
+        self.assertEqual(env, {"LOOP_SECRET_1": "SAME", "LOOP_SECRET_2": "OTHER"})
 
 
 class BuildCmdTest(unittest.TestCase):

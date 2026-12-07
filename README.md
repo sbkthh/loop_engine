@@ -1056,7 +1056,7 @@ v1 支持文本、图文混排中的文字与图片、独立图片、文件；�
 ├── agent_models.json           # 每步模型+上下文配置**模板**（值全空，本机填数据目录那份，见「模型」）
 ├── minimal_mcp.json            # 循环步骤的 MCP 白名单（只有 codegraph）
 ├── scope_audit.py              # 未申报改动审计（声明 vs git 实际，可推微信）
-├── setup.py                    # Phase 0 初始化
+├── phase0.py                   # Phase 0 初始化
 ├── registry.py                 # 需求注册表
 ├── constants.py                # 常量（含 STATUS_TABLE 状态真值表）
 ├── __main__.py                 # Python -m 入口

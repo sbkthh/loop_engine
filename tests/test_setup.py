@@ -1,4 +1,4 @@
-"""Tests for setup.py — worktree creation, requirement init, full setup flow."""
+"""Tests for phase0.py — worktree creation, requirement init, full setup flow."""
 
 import sys
 import os
@@ -9,8 +9,8 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from setup import (create_worktree, init_requirement, setup_requirement,
-                   add_project_to_requirement, init_from_prd)
+from phase0 import (create_worktree, init_requirement, setup_requirement,
+                    add_project_to_requirement, init_from_prd)
 from state import StateManager
 import registry
 
@@ -89,7 +89,7 @@ class TestCreateWorktree(unittest.TestCase):
             return real(argv, **kw)
 
         target = os.path.join(self.tmp.name, "wt-hung")
-        with mock.patch("setup.subprocess.run", side_effect=fake):
+        with mock.patch("phase0.subprocess.run", side_effect=fake):
             success, msg = create_worktree(self.source, target, "test-change")
         self.assertTrue(seen["timeout"], "fetch ran without a timeout")
         self.assertTrue(success, msg)
@@ -161,7 +161,7 @@ class TestCreateWorktree(unittest.TestCase):
             return real(argv, **kw)
 
         target = os.path.join(self.tmp.name, "wt-nopush")
-        with mock.patch("setup.subprocess.run", side_effect=fake):
+        with mock.patch("phase0.subprocess.run", side_effect=fake):
             success, msg = create_worktree(self.source, target, "test-change")
         self.assertTrue(success, msg)
         self.assertNotEqual(self._upstream_merge(target, "feature/test-change"),

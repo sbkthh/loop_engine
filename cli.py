@@ -13,7 +13,7 @@ import time
 from state import StateManager
 from machine import StateMachine
 from constants import BLOCKED, DRAFT, SCORE, ALL_STATUSES, DATA_DIR
-from setup import setup_requirement, init_from_prd, add_project_to_requirement
+from phase0 import setup_requirement, init_from_prd, add_project_to_requirement
 from spec_utils import coerce_roots, compute_spec_hash
 import report
 import registry

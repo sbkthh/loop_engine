@@ -8,7 +8,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from setup import init_requirement, setup_requirement
+from phase0 import init_requirement, setup_requirement
 from directives import build
 from state import StateManager
 from constants import SCORE, CHECKER

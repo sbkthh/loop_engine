@@ -26,8 +26,9 @@ loop_engine = "cli:main"
 [tool.setuptools]
 py-modules = [
     "cli", "machine", "state", "spec_utils",
-    "directives", "parser", "report", "setup",
+    "directives", "parser", "report", "phase0",
     "registry", "scheduler", "constants", "__main__",
+    "agent_cli", "scope_audit",
 ]
 packages = ["wecom_server", "feishu_server", "aibot_server"]
 

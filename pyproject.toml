@@ -17,6 +17,9 @@ dependencies = [
     "lark_oapi>=1.7.3",
 ]
 
+[project.optional-dependencies]
+dev = ["pytest>=9.2.0"]
+
 [project.scripts]
 loop_engine = "cli:main"
 

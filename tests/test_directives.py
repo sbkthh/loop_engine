@@ -185,6 +185,12 @@ class TestAlignDocsDirective(unittest.TestCase):
         self.assertEqual(out["directives"]["context"]["rejected_drafts"],
                          self._rejected())
 
+    def test_align_docs_pins_the_spec_it_may_write(self):
+        out = build(ALIGN_DOCS, "chg1/m1", self._module(), self.root)
+        ins = out["directives"]["instructions"]
+        self.assertIn("openspec/changes/chg1/specs/m1/spec.md", ins)
+        self.assertIn("ONLY spec file you may write", ins)
+
     def test_align_docs_empty_rejected_default(self):
         out = build(ALIGN_DOCS, "chg1/m1", self._module(), self.root)
         self.assertIn("For each rejected warning, determine which document it belongs to", out["directives"]["instructions"])

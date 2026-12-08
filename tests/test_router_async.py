@@ -99,8 +99,11 @@ def test_audit_settings_include_mr_guard_when_present(tmp_path):
         router._MR_GUARD_HOOK = str(guard)
         payload = router._audit_settings()
         assert "Bash|Edit|Write" in payload
-        assert "Bash(glab mr create:*)" in payload
-        assert "Bash(git push:*)" in payload
+        assert "mr-target-branch.sh" in payload
+        # The CLI ignores a group-level "if" (all hooks run on every Bash),
+        # and a per-hook glob anchored at the command start misses
+        # 'cd … && glab mr create'. The script's own regex is the gate.
+        assert '"if"' not in payload
         assert "mcp__gitlab__create_merge_request" in payload and \
             "mcp__gitlab__update_merge_request" in payload
     finally:
@@ -115,7 +118,7 @@ def test_audit_settings_without_mr_guard(tmp_path):
         router._MR_GUARD_HOOK = str(tmp_path / "missing.sh")
         payload = router._audit_settings()
         assert "Bash|Edit|Write" in payload
-        assert "git push:*" not in payload
+        assert "mr-target-branch.sh" not in payload
         assert "mcp__gitlab__create_merge_request" not in payload
     finally:
         router._MR_GUARD_HOOK = orig

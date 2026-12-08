@@ -286,13 +286,16 @@ def _audit_settings(readonly=False):
          "hooks": [{"type": "command", "command": _AUDIT_HOOK}]}
     ]
     if os.path.exists(_MR_GUARD_HOOK):
-        for cond in ("Bash(glab mr create:*)", "Bash(git push:*)"):
-            pre_tool.append({
-                "matcher": "Bash",
-                "if": cond,
-                "hooks": [{"type": "command",
-                           "command": f"bash {_MR_GUARD_HOOK}"}],
-            })
+        # No group-level "if": the CLI ignores it (every hook runs on every
+        # Bash), and a per-hook glob anchored at the command start misses
+        # 'cd … && glab mr create'. The script's own regex is the gate and
+        # exits 0 for unrelated commands — one registration covers both
+        # `glab mr create` and `git push -o merge_request.create`.
+        pre_tool.append({
+            "matcher": "Bash",
+            "hooks": [{"type": "command",
+                       "command": f"bash {_MR_GUARD_HOOK}"}],
+        })
         # MCP 调用不经 Bash，Bash-only matcher 拦不到：按工具名单独注册
         pre_tool.append({
             "matcher": "mcp__gitlab__create_merge_request"

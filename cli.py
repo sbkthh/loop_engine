@@ -992,11 +992,37 @@ _SKILLS = ("spec-session", "prd-to-spec", "grill-me",
            "requirement-register", "manual-loop")
 
 
+def _rebuild_venv(engine_dir):
+    """Recreate the runtime venv on a uv-managed interpreter.
+
+    A venv isolates packages, not the interpreter: its python is a symlink
+    into Homebrew's Cellar, so `brew upgrade` + `brew cleanup` can delete the
+    interpreter out from under it. uv-managed interpreters live under
+    ~/.local/share/uv, which brew never touches.
+    """
+    import shutil
+    import subprocess
+    uv = shutil.which("uv")
+    if not uv:
+        sys.exit("uv not found — install it first (brew install uv)")
+    venv_dir = os.path.expanduser("~/.local/share/loop_engine/venv")
+    venv_python = os.path.join(venv_dir, "bin", "python")
+    cmd = [uv, "venv", "--python", "3.14"]
+    if os.path.exists(venv_dir):
+        cmd.append("--clear")
+    subprocess.run(cmd + [venv_dir], check=True)
+    subprocess.run([uv, "pip", "install", "--python", venv_python,
+                    "-e", f"{engine_dir}[dev]"], check=True)
+    return venv_python
+
+
 def cmd_self_install(args):
     """Install skills, bin shim, and data directory."""
     from __init__ import __version__
     import agent_cli
     engine_dir = os.path.dirname(os.path.abspath(__file__))
+    venv_python = (_rebuild_venv(engine_dir)
+                   if getattr(args, "rebuild_venv", False) else None)
     skills_dir = agent_cli.skills_dir()
     # 1. Install skills
     for name in _SKILLS:
@@ -1016,12 +1042,13 @@ def cmd_self_install(args):
     bin_dir = os.path.expanduser("~/.local/bin")
     os.makedirs(bin_dir, exist_ok=True)
     shim_path = os.path.join(bin_dir, "loop_engine")
-    if not os.path.exists(shim_path):
+    if venv_python or not os.path.exists(shim_path):
+        target = venv_python or sys.executable
         with open(shim_path, "w") as f:
             f.write("#!/bin/bash\n")
-            f.write(f'exec "{sys.executable}" "{engine_dir}/__main__.py" "$@"\n')
+            f.write(f'exec "{target}" "{engine_dir}/__main__.py" "$@"\n')
         os.chmod(shim_path, 0o755)
-        print(f"Shim: {shim_path} -> {sys.executable}")
+        print(f"Shim: {shim_path} -> {target}")
     else:
         print(f"Shim: {shim_path} (already exists)")
     # 3. Data directory
@@ -1580,6 +1607,9 @@ def main():
     a.set_defaults(func=cmd_aibot_config)
 
     p = sub.add_parser("self-install", help="Install skill and verify setup")
+    p.add_argument("--rebuild-venv", action="store_true",
+                   help="重建 ~/.local/share/loop_engine/venv（uv 托管解释器）"
+                        "并把 shim 指向它")
     p.set_defaults(func=cmd_self_install)
 
     p = sub.add_parser("self-check", help="Verify system integrity")

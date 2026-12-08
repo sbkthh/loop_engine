@@ -11,8 +11,8 @@ dependencies = [
     "requests>=2.32.5",
     "certifi>=2026.2.25",
     "websockets>=15.0.1",
-    # 51+ 在 macOS x86_64 上没有 wheel，缺 Rust 工具链时构建直接失败
-    "cryptography>=46.0.5,<51",
+    # 49+ 在 macOS x86_64 上只剩 arm64 wheel，缺 Rust 工具链时构建直接失败
+    "cryptography>=46.0.5,<49",
     "openpyxl>=3.1.5",
     "lark_oapi>=1.7.3",
 ]

@@ -74,6 +74,33 @@ System ready.
 > 上面是**默认 qodercli 后端**下的样子。pi 后端下所有 `Skill-*` 行会指向 `~/.pi/agent/...`
 > （路径不对就是 env 没带在命令前面），`Data dir` 那行不变——它不跟着后端走。`Tests` 那行随测试增删浮动。
 
+### 运行时 venv：解释器由 uv 托管
+
+`~/.local/bin/loop_engine` 指向 `~/.local/share/loop_engine/venv/bin/python`。venv 只隔离包、不隔离
+解释器——它的 `python` 是指向 Homebrew Cellar 的符号链接，所以 `brew upgrade` + `brew cleanup` 可能把
+解释器删掉（python3.14 就是这么丢的），连带 aibot daemon 和 crontab 一起停摆。因此 venv 建在 **uv 托管的
+解释器**上（`~/.local/share/uv`，brew 碰不到）。
+
+重建（同时把 shim 重写到新的 venv python）：
+
+```bash
+loop_engine self-install --rebuild-venv
+```
+
+等价于：
+
+```bash
+uv venv --python 3.14 ~/.local/share/loop_engine/venv          # 目录已存在时加 --clear
+uv pip install --python ~/.local/share/loop_engine/venv/bin/python -e ".[dev]"
+```
+
+注意：
+
+- venv 由 uv 创建，**里面没有 pip**。加包用 `uv pip install --python ~/.local/share/loop_engine/venv/bin/python <pkg>`。
+- PyPI 直连慢时用镜像，不改任何配置：`UV_DEFAULT_INDEX=https://mirrors.aliyun.com/pypi/simple uv pip install ...`
+- `cryptography` 上限是 `<49`：49+ 在 macOS x86_64 上只发 arm64 wheel，缺 Rust 工具链时会退化成源码构建并失败。
+- 重建后要重启 aibot 才生效：`launchctl kickstart -k gui/$(id -u)/com.loopengine.aibot`
+
 ### 换到 pi 后端安装
 
 `LOOP_ENGINE_AGENT_CLI` **每个进程启动时各读一次**（`agent_cli.backend()`），没有任何「写进配置文件」

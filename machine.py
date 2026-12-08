@@ -870,6 +870,27 @@ class StateMachine:
         if norm_hash:
             module["spec_norm_hash"] = norm_hash
 
+    def _archive_synced_spec(self, module):
+        """Copy the spec version this SYNCED delivered, so synced_spec_hash
+        stays resolvable once spec.md moves on.
+
+        Deliberately not under .loop/backup or DATA_DIR/spec-snapshots:
+        find_spec_baseline scans both, and a copy there would silently flip
+        the next round from whole-spec to delta scope — that decision is not
+        made yet.
+        """
+        spec_path = derive_spec_path(
+            module["change_id"], module["module_name"], self.root_dir)
+        if not os.path.isfile(spec_path):
+            return None
+        archive_dir = os.path.join(self.root_dir, ".loop", "synced-specs")
+        os.makedirs(archive_dir, exist_ok=True)
+        snapshot = os.path.join(
+            archive_dir,
+            f"spec-{module['module_name']}-{int(time.time())}.md")
+        shutil.copy2(spec_path, snapshot)
+        return snapshot
+
     def _execute_synced(self, state, key, module):
         self._refresh_spec_hashes(module)
         plan_path = derive_plan_path(
@@ -984,6 +1005,9 @@ class StateMachine:
             module["ever_synced"] = True
         module["status"] = SYNCED
         module["last_synced"] = datetime.datetime.now().isoformat()
+        if module.get("spec_hash"):
+            module["synced_spec_hash"] = module["spec_hash"]
+            module["synced_spec_snapshot"] = self._archive_synced_spec(module)
         for stale in ("block_reason", "block_kind", "block_fingerprint"):
             module.pop(stale, None)
         self._audit(state, key, f"{prev_status}->{SYNCED}")

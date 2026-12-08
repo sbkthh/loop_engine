@@ -641,6 +641,27 @@ class TestMachineFullRoundTrip(unittest.TestCase):
         self.assertTrue(find_spec_baseline(
             self.root, "test-module", module["spec_hash"]))
 
+    def test_synced_records_the_delivered_spec_version(self):
+        # Observability only: SYNCED stamps synced_spec_hash and keeps a copy
+        # of that version. The copy must stay out of find_spec_baseline's
+        # dirs, or the next round would silently switch to delta scope.
+        from spec_utils import compute_spec_hash, find_spec_baseline
+        self._init_module_ready()
+        machine = StateMachine(self.root)
+        state = StateManager(self.root).load()
+        module = state["modules"][self.key]
+        module["status"] = SYNCED
+        module["maker_attempt"] = 1
+        machine._execute_synced(state, self.key, module)
+        spec_path = os.path.join(
+            self.root, "openspec/changes/test-change/specs/test-module/spec.md")
+        self.assertEqual(module["synced_spec_hash"],
+                         compute_spec_hash(spec_path))
+        self.assertEqual(compute_spec_hash(module["synced_spec_snapshot"]),
+                         module["synced_spec_hash"])
+        self.assertEqual(find_spec_baseline(
+            self.root, "test-module", module["synced_spec_hash"]), "")
+
     def test_clean_code_review_clears_stale_review_issues(self):
         # pc-receipt-control: the 10:29 review's findings stayed in state after
         # the 10:38 review came back clean, so G reported fixed code as broken.

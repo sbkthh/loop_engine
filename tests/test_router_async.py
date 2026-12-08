@@ -407,6 +407,42 @@ def test_recent_requirement_scoped_per_user(monkeypatch):
     assert router._recent_requirement("u2") is None
 
 
+def test_adjudicate_rejected_without_user_decision_intent():
+    """G read draft 26, was asked for advice, and emitted
+    'adjudicate accept 26' anyway — the backend accepted it and restarted the
+    round. A question must never authorize a state mutation."""
+    from wecom_server import router
+    out = router._process_llm_reply(
+        '__JSON_ACTION__ {"action":"adjudicate","requirement":"req",'
+        '"decision":"accept","target":"26"}',
+        "草稿26怎么处理比较好", "req", [], "/tmp", "u1",
+        approve_text="草稿26怎么处理比较好")
+    assert "无法自动裁决" in out
+    assert "接受" in out and "拒绝" in out
+
+
+def test_adjudicate_intent_predicate():
+    from wecom_server import router
+    assert router._user_intends_adjudicate("接受 26")
+    assert router._user_intends_adjudicate("拒绝 2 3")
+    assert router._user_intends_adjudicate("全部接受")
+    assert router._user_intends_adjudicate("接受全部")
+    assert not router._user_intends_adjudicate("草稿26怎么处理")
+    assert not router._user_intends_adjudicate("建议接受吗？")
+    assert not router._user_intends_adjudicate("不要接受 26")
+    assert not router._user_intends_adjudicate("")
+
+
+def test_system_prompt_guards_adjudication_intent():
+    """The prompt must say adjudicate needs an explicit user decision and must
+    state the accept/reject → MAKER_FIX/ALIGN_DOCS mapping (G inverted it)."""
+    from wecom_server import router
+    p = router._LLM_SYSTEM_PROMPT
+    assert "Adjudication rule" in p
+    assert "怎么处理" in p
+    assert "MAKER_FIX" in p and "ALIGN_DOCS" in p
+
+
 def test_system_state_snapshot_lists_partial_modules(tmp_path):
     """PARTIAL modules carry their status; SYNCED ones are named as SYNCED
     (never listed among the unsynced)."""
@@ -1540,12 +1576,16 @@ def _seed_gray_drafts(root, drafts):
     sm.save(st)
 
 
-def _gray_test(monkeypatch, tmp_path, llm_reply, registry_root):
+def _gray_test(monkeypatch, tmp_path, llm_reply, registry_root,
+               user_text="接受 1"):
+    """`user_text` is the human's own message: adjudicate now requires an
+    explicit 接受/拒绝 decision there (12-07 draft-26 incident), so these
+    backend-behavior tests carry the decision the user would have typed."""
     from wecom_server import router
     monkeypatch.setattr(router, "_get_session_id", lambda uid, req="global": ("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", True))
     monkeypatch.setattr(router.subprocess, "run",
                         _fake_llm_reply(llm_reply))
-    return dispatch("灰名单", [{"name": "req", "root": registry_root}],
+    return dispatch(user_text, [{"name": "req", "root": registry_root}],
                     "/tmp", "u1")
 
 

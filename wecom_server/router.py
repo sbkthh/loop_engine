@@ -105,6 +105,15 @@ _LLM_SYSTEM_PROMPT = (
     "'移除 X' / '删掉 X'. If unsure which module or whether the user truly "
     "wants deletion, ASK first — never guess. The backend also rejects the "
     "action unless the user's own message contains delete intent.\n\n"
+    "Adjudication rule: adjudicate mutates the gray list and restarts the "
+    "round, so emit it ONLY when the user's own message states the decision "
+    "— 接受/拒绝 followed by draft ids, or 全部接受/全部拒绝 (e.g. 接受 26, "
+    "拒绝 2 3). Questions like 怎么处理/建议/要不要/能不能 are consultation: "
+    "answer with your recommendation and NO __JSON_ACTION__; never pre-empt "
+    "the user's decision. Map the decisions correctly when advising: 接受 = "
+    "the finding stands → MAKER_FIX (fix code/tests); 拒绝 = the finding is "
+    "rejected → ALIGN_DOCS (edit spec/plan). The backend also rejects the "
+    "action when the user's message contains no 接受/拒绝 instruction.\n\n"
     "Workflow skills (read when relevant):\n"
     "- Requirement registration/PRD bootstrap → __SKILLS_DIR__/requirement-register/SKILL.md\n"
     "- Spec editing workflow → __SKILLS_DIR__/spec-session/SKILL.md\n"
@@ -1152,6 +1161,23 @@ def _user_intends_remove(message):
     return bool(_REMOVE_INTENT_RE.search(message))
 
 
+_ADJUDICATE_INTENT_RE = re.compile(
+    r"(?:接受|拒绝)\s*(?:\d+|草稿\s*\d+|全部)|全部\s*(?:接受|拒绝)")
+_ADJUDICATE_NEGATION_RE = re.compile(
+    r"不要|别接受|别拒绝|不接受|不拒绝|先不|暂不|暂缓|取消裁决")
+
+
+def _user_intends_adjudicate(message):
+    """adjudicate 会改状态并重启本轮，必须由用户本人给出裁决
+    （接受/拒绝 + 编号）才执行；「怎么处理/建议」是咨询，不是指令。
+    12-07 草稿 26：用户问处理建议，G 同时回复建议并 emit accept。"""
+    if not message:
+        return False
+    if _ADJUDICATE_NEGATION_RE.search(message):
+        return False
+    return bool(_ADJUDICATE_INTENT_RE.search(message))
+
+
 _CLOSED_BLOCKED_ACTIONS = {"approve", "run_spec", "score", "regate",
                            "spec_result", "adjudicate", "module_remove"}
 
@@ -1839,6 +1865,11 @@ def _process_llm_reply(reply, message, requirement, registry, data_dir,
                 results.append(
                     f"无法自动删除：本条对话中未检测到你的『删除模块』确认。"
                     f"如需删除，请本人回复：删除模块 {mod}")
+            elif payload.get("action") == "adjudicate" and \
+                    not _user_intends_adjudicate(approve_basis):
+                results.append(
+                    "无法自动裁决：本条对话中未检测到你的『接受/拒绝』指令。"
+                    "如需裁决，请本人回复：接受 <编号> 或 拒绝 <编号>")
             elif allowed_actions is None:
                 results.append(_dispatch_json_action(
                     payload, registry, data_dir, user_id))

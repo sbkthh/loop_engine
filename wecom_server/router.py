@@ -296,9 +296,12 @@ def _audit_settings(readonly=False):
             "hooks": [{"type": "command",
                        "command": f"bash {_MR_GUARD_HOOK}"}],
         })
-        # MCP 调用不经 Bash，Bash-only matcher 拦不到：按工具名单独注册
+        # MCP 调用不经 Bash，Bash-only matcher 拦不到：按工具名单独注册。
+        # 延迟加载的 MCP 工具实际以 mcp_call 元工具调用（真实工具名在内层
+        # tool_input.toolName），matcher 必须带上 mcp_call，否则永远不触发。
         pre_tool.append({
-            "matcher": "mcp__gitlab__create_merge_request"
+            "matcher": "mcp_call"
+                       "|mcp__gitlab__create_merge_request"
                        "|mcp__gitlab__update_merge_request",
             "hooks": [{"type": "command",
                        "command": f"bash {_MR_GUARD_HOOK}"}],

@@ -106,6 +106,9 @@ def test_audit_settings_include_mr_guard_when_present(tmp_path):
         assert '"if"' not in payload
         assert "mcp__gitlab__create_merge_request" in payload and \
             "mcp__gitlab__update_merge_request" in payload
+        # 延迟加载的 MCP 工具实际以 mcp_call 元工具调用，matcher 必须覆盖它，
+        # 否则真实被调用的工具名（mcp_call）不匹配任何注册项（MR!669 事故）。
+        assert "mcp_call" in payload
     finally:
         router._MR_GUARD_HOOK = orig
 

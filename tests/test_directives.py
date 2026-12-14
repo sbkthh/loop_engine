@@ -150,6 +150,109 @@ class TestMakerStep0Scope(unittest.TestCase):
                       out["directives"]["instructions"])
 
 
+class TestClassifyBaselineUndelivered(unittest.TestCase):
+    """基线是在 PARTIAL 期登记的版本（从未交付）时，CLASSIFY 不能拿它做
+    diff——两次快速登记会让第二次把大改吞成一处措辞收紧，轻量放行、跳过
+    TDD（2026-12-14 rf-unbox-v2 inbound→storage 搬移事故）。"""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = os.path.abspath(self.tmp.name)
+        self.snap_text = "交付版：编排在 wms-inbound"
+        self.snap_hash = hashlib.md5(
+            self.snap_text.encode("utf-8")).hexdigest()
+        self.snap_path = os.path.join(
+            self.root, ".loop", "synced-specs", "spec-m1-1.md")
+        os.makedirs(os.path.dirname(self.snap_path), exist_ok=True)
+        with open(self.snap_path, "w", encoding="utf-8") as f:
+            f.write(self.snap_text)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _place_baseline(self, text):
+        path = os.path.join(self.root, ".loop", "backup", "spec-m1-2.md")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return hashlib.md5(text.encode("utf-8")).hexdigest(), path
+
+    def _module(self, prev_hash, synced=True, snapshot=True):
+        m = {
+            "change_id": "chg1",
+            "module_name": "m1",
+            "project_root": ".",
+            "spec_hash": "newhash",
+            "prev_spec_hash": prev_hash,
+            "ever_synced": True,
+            "prev_spec_was_synced": synced,
+            "synced_spec_hash": self.snap_hash,
+            "maker_attempt": 0,
+        }
+        if snapshot:
+            m["synced_spec_snapshot"] = self.snap_path
+        return m
+
+    def test_undelivered_baseline_diffs_against_the_synced_snapshot(self):
+        prev, backup = self._place_baseline("搬移后：编排在 kunhe-storage")
+        out = build(CLASSIFY_CHANGE, "chg1/m1",
+                    self._module(prev, synced=False), self.root)
+        ctx = out["directives"]["context"]
+        ins = out["directives"]["instructions"]
+        self.assertEqual(ctx["prev_spec_path"], self.snap_path)
+        self.assertNotEqual(ctx["prev_spec_path"], backup)
+        self.assertEqual(ctx["old_hash"], self.snap_hash)
+        self.assertIn("never delivered", ins)
+        self.assertIn("SYNCED snapshot", ins)
+
+    def test_delivered_baseline_keeps_the_ordinary_delta(self):
+        prev, backup = self._place_baseline("上一版")
+        out = build(CLASSIFY_CHANGE, "chg1/m1",
+                    self._module(prev, synced=True), self.root)
+        ctx = out["directives"]["context"]
+        ins = out["directives"]["instructions"]
+        self.assertEqual(ctx["prev_spec_path"], backup)
+        self.assertEqual(ctx["old_hash"], prev)
+        self.assertNotIn("SYNCED snapshot", ins)
+
+    def test_missing_synced_snapshot_falls_back_to_prev_baseline(self):
+        prev, backup = self._place_baseline("上一版")
+        os.remove(self.snap_path)
+        out = build(CLASSIFY_CHANGE, "chg1/m1",
+                    self._module(prev, synced=False), self.root)
+        ctx = out["directives"]["context"]
+        self.assertEqual(ctx["prev_spec_path"], backup)
+        self.assertEqual(ctx["old_hash"], prev)
+        self.assertNotIn("SYNCED snapshot",
+                         out["directives"]["instructions"])
+
+    def test_never_synced_module_keeps_prev_baseline(self):
+        prev, backup = self._place_baseline("上一版")
+        m = self._module(prev, synced=False)
+        del m["ever_synced"]
+        del m["synced_spec_hash"]
+        out = build(CLASSIFY_CHANGE, "chg1/m1", m, self.root)
+        ctx = out["directives"]["context"]
+        self.assertEqual(ctx["prev_spec_path"], backup)
+        self.assertEqual(ctx["old_hash"], prev)
+
+    def test_leftover_synced_module_resolves_baseline_by_hash(self):
+        """老模块没有 synced_spec_snapshot 字段时，用 synced_spec_hash 在
+        既有快照目录里找回交付版基线，而不是退回未交付的 prev 版本。"""
+        prev, _ = self._place_baseline("上一版")
+        os.remove(self.snap_path)
+        recovered = os.path.join(
+            self.root, ".loop", "backup", "spec-m1-9.md")
+        with open(recovered, "w", encoding="utf-8") as f:
+            f.write(self.snap_text)
+        out = build(CLASSIFY_CHANGE, "chg1/m1",
+                    self._module(prev, synced=False, snapshot=False),
+                    self.root)
+        ctx = out["directives"]["context"]
+        self.assertEqual(ctx["prev_spec_path"], recovered)
+        self.assertEqual(ctx["old_hash"], self.snap_hash)
+
+
 class TestAlignDocsDirective(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

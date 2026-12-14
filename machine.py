@@ -170,6 +170,7 @@ def record_spec_change(state, key, module, new_hash, new_norm_hash=None):
     # 入口分流：只有"曾经真正 SYNCED 过（磁盘有代码）"的模块，
     # 才按"改动大小"CLASSIFY；从未实现的 spec 没有代码可比，一律回 SCORE
     # 全量重判，否则会走轻量通道跳过 MAKER → 无代码却 SYNCED。
+    # 基线未交付时由 CLASSIFY 指令改用 SYNCED 快照做 diff 基线。
     entry = CLASSIFY_CHANGE if module.get("ever_synced") else SCORE
     StateManager.set_current(state, key, entry)
     return entry

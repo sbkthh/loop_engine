@@ -131,12 +131,33 @@ def build(action, module_key, module, root_dir=".", rejected_drafts=None,
 
     elif action == CLASSIFY_CHANGE:
         old_hash = module.get("prev_spec_hash", "")
+        baseline_path = prev_spec_path
+        baseline_note = ""
+        # 基线在 PARTIAL 期登记，从未交付，不能当实现边界：连续两次登记
+        # 会让第二次把大改（如实现搬家）吞成最后一处小改而判轻量、跳过
+        # TDD。以最近一次 SYNCED 的归档快照为基线（与 MAKER_STEP0 的
+        # whole-spec 口径一致）。
+        if (module.get("ever_synced")
+                and not module.get("prev_spec_was_synced")):
+            synced_snapshot = module.get("synced_spec_snapshot", "")
+            if not (synced_snapshot and os.path.isfile(synced_snapshot)):
+                synced_snapshot = find_spec_baseline(
+                    root_dir, module_name, module.get("synced_spec_hash", ""))
+            if synced_snapshot and os.path.isfile(synced_snapshot):
+                baseline_path = synced_snapshot
+                old_hash = module.get("synced_spec_hash", old_hash)
+                baseline_note = (
+                    "Baseline is the last SYNCED snapshot: the registered "
+                    "previous version was never delivered (module was PARTIAL "
+                    "at registration), so every change since that SYNCED "
+                    "snapshot is in scope for classification.\n")
         d["instructions"] = (
             "Read the spec file. Compare with the previous version (hash changed).\n"
             "Baseline: `context.prev_spec_path` holds the previous spec content "
             "(its md5 equals context.old_hash); when it is empty there is no "
             "earlier version on disk and the change counts as new/unknown, so "
             "classify it as 重量.\n"
+            + baseline_note +
             "Classify the change magnitude:\n"
             "- 轻量 (lightweight): typo, constraint tweak, field rename, "
             "enum value add, comment/format\n"
@@ -150,7 +171,7 @@ def build(action, module_key, module, root_dir=".", rejected_drafts=None,
             "magnitude must be exactly 轻量 or 重量."
         )
         d["context"]["old_hash"] = old_hash
-        d["context"]["prev_spec_path"] = prev_spec_path
+        d["context"]["prev_spec_path"] = baseline_path
 
     elif action == MAKER_STEP0:
         d["plan_path"] = plan_path

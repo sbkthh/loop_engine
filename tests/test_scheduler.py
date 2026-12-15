@@ -1353,24 +1353,29 @@ class TestRun(SchedulerBase):
         self.assertEqual(
             captured[1]["directives"]["context"]["previous_result"], result_body)
 
-    def test_run_derives_session_id_from_root_module(self):
-        """qodercli calls carry a deterministic session ID keyed by
-        (root, module_key): every step within a module-run reuses the same
-        session, so spec Read / project exploration carry forward."""
+    def test_run_score_uses_fresh_session_other_steps_share_module_session(self):
+        """SCORE samples independently (fresh uuid) so it cannot anchor on a
+        prior score; the other steps still share the module session."""
         root = self._register_pending("req")
         captured = []
+        next_actions = ["SCORE", "MAKER_STEP0", "CHECKER", "IDLE"]
+        commits = [
+            {"action": "SCORE", "next_action": "MAKER_STEP0"},
+            {"action": "MAKER_STEP0", "next_action": "CHECKER"},
+            {"action": "CHECKER", "next_action": "_SYNCED_"},
+        ]
 
         def fake_run(cmd, **kwargs):
             if any("__main__.py" in part for part in cmd):
                 sub = cmd[cmd.index(next(p for p in cmd if "__main__.py" in p)) + 1]
                 if sub == "next":
+                    action = next_actions.pop(0) if next_actions else "IDLE"
                     return types.SimpleNamespace(
-                        stdout=json.dumps({"action": "SCORE", "module": "c/m"}),
+                        stdout=json.dumps({"action": action, "module": "c/m"}),
                         stderr="", returncode=0)
                 if sub == "commit":
                     return types.SimpleNamespace(
-                        stdout=json.dumps({"action": "SCORE",
-                                           "next_action": "MAKER_STEP0"}),
+                        stdout=json.dumps(commits.pop(0)),
                         stderr="", returncode=0)
             if any("qodercli" in part for part in cmd):
                 captured.append(cmd)
@@ -1381,15 +1386,17 @@ class TestRun(SchedulerBase):
         with mock.patch.object(scheduler.subprocess, "run", side_effect=fake_run):
             scheduler.run_requirement("req")
 
-        self.assertEqual(len(captured), 2)
+        self.assertEqual(len(captured), 3)
         sids = []
         for cmd in captured:
-            i = cmd.index("--session-id")
+            i = (cmd.index("--session-id") if "--session-id" in cmd
+                 else cmd.index("--resume"))
             sids.append(cmd[i + 1])
-        self.assertEqual(sids[0], sids[1])  # same module → same sid
-        self.assertEqual(
-            sids[0],
-            str(uuid.uuid5(uuid.NAMESPACE_URL, f"{root}:c/m")))
+        module_sid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{root}:c/m"))
+        self.assertNotEqual(sids[0], module_sid)
+        self.assertEqual(uuid.UUID(sids[0]).version, 4)
+        self.assertEqual(sids[1], module_sid)
+        self.assertEqual(sids[2], module_sid)
 
     def test_run_cmd_uses_mcp_whitelist(self):
         """OPT-1: D-side spawn restricts MCP to minimal_mcp.json so
@@ -1406,12 +1413,16 @@ class TestRun(SchedulerBase):
         cmd = self._run_capture_first_qodercli_cmd("")
         self.assertNotIn("--no-session-persistence", cmd)
 
-    def test_run_second_step_resumes_session_from_first(self):
-        """When the session file already exists (first step persisted it),
-        the next spawn for the same module uses --resume, not --session-id."""
+    def test_run_later_steps_resume_module_session(self):
+        """When the module session file already exists (a prior non-SCORE
+        step persisted it), the next non-SCORE step uses --resume."""
         root = self._register_pending("req")
         captured = []
-        next_actions = ["SCORE", "MAKER_STEP0", "IDLE"]
+        next_actions = ["MAKER_STEP0", "CHECKER", "IDLE"]
+        commits = [
+            {"action": "MAKER_STEP0", "next_action": "CHECKER"},
+            {"action": "CHECKER", "next_action": "_SYNCED_"},
+        ]
 
         def fake_run(cmd, **kwargs):
             if any("__main__.py" in part for part in cmd):
@@ -1423,8 +1434,7 @@ class TestRun(SchedulerBase):
                         stderr="", returncode=0)
                 if sub == "commit":
                     return types.SimpleNamespace(
-                        stdout=json.dumps({"action": "SCORE",
-                                           "next_action": "MAKER_STEP0"}),
+                        stdout=json.dumps(commits.pop(0)),
                         stderr="", returncode=0)
             if any("qodercli" in part for part in cmd):
                 captured.append(cmd)
@@ -1771,8 +1781,8 @@ class TestRun(SchedulerBase):
                         f"qodercli cwd must equal root; got {captured}")
 
     def test_run_retry_gets_new_session_id(self):
-        """A retried step gets a fresh session ID (attempt-scoped), keeping
-        the replay clean of the failed attempt's context."""
+        """A retried SCORE step gets a fresh session ID, keeping the replay
+        clean of the failed attempt's context and of prior module sessions."""
         root = self._register_pending("req")
         captured = []
         fail = [1]
@@ -1805,6 +1815,46 @@ class TestRun(SchedulerBase):
         self.assertEqual(len(captured), 2)
         sids = [cmd[cmd.index("--session-id") + 1] for cmd in captured]
         self.assertNotEqual(sids[0], sids[1])
+        module_sid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{root}:c/m"))
+        for sid in sids:
+            self.assertNotEqual(sid, module_sid)
+            self.assertEqual(uuid.UUID(sid).version, 4)
+
+    def test_run_non_score_retry_gets_attempt_scoped_session_id(self):
+        """MAKER retry uses an attempt-scoped id, replaying clean of the
+        failed attempt while still distinct from the module session."""
+        root = self._register_pending("req")
+        captured = []
+        fail = [1]
+
+        def fake_run(cmd, **kwargs):
+            if any("__main__.py" in part for part in cmd):
+                sub = cmd[cmd.index(next(p for p in cmd if "__main__.py" in p)) + 1]
+                if sub == "next":
+                    return types.SimpleNamespace(
+                        stdout=json.dumps({"action": "MAKER_STEP0",
+                                           "module": "c/m"}),
+                        stderr="", returncode=0)
+                if sub == "commit":
+                    return types.SimpleNamespace(
+                        stdout=json.dumps({"action": "MAKER_STEP0",
+                                           "next_action": "CHECKER"}),
+                        stderr="", returncode=0)
+            if any("qodercli" in part for part in cmd):
+                captured.append(cmd)
+                if fail[0] > 0:
+                    fail[0] -= 1
+                    return types.SimpleNamespace(stdout="", stderr="boom",
+                                                 returncode=1)
+                with open(os.path.join(root, ".loop", "result.md"), "w") as f:
+                    f.write("ok")
+            return types.SimpleNamespace(stdout="", stderr="", returncode=0)
+
+        with mock.patch.object(scheduler.subprocess, "run", side_effect=fake_run):
+            scheduler.run_requirement("req")
+
+        self.assertEqual(len(captured), 2)
+        sids = [cmd[cmd.index("--session-id") + 1] for cmd in captured]
         self.assertEqual(sids[0], str(uuid.uuid5(uuid.NAMESPACE_URL,
                                                  f"{root}:c/m")))
         self.assertEqual(sids[1], str(uuid.uuid5(uuid.NAMESPACE_URL,
@@ -3223,6 +3273,8 @@ class TestScoreDoubleSampling(SchedulerBase):
         self.assertEqual(len(cmds), 2)
         first, second = self._sid(cmds[0]), self._sid(cmds[1])
         self.assertNotEqual(first, second)
+        module_sid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{root}:c/m"))
+        self.assertNotEqual(first, module_sid)
         self.assertFalse(scheduler.is_locked(root))
 
     def test_second_sample_failure_stops_before_maker(self):
@@ -3237,12 +3289,14 @@ class TestScoreDoubleSampling(SchedulerBase):
         self.assertEqual(result["end"], "no_advance")
 
     def test_first_failure_does_not_resample(self):
-        _, result, cmds, _ = self._run(
+        root, result, cmds, _ = self._run(
             [{"action": "SCORE", "module": "c/m",
               "next_action": None, "status": "NEEDS_REFINEMENT"}],
             next_actions=["SCORE"])
         self.assertEqual(result["end"], "score_done")
         self.assertEqual(len(cmds), 1)
+        module_sid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{root}:c/m"))
+        self.assertNotEqual(self._sid(cmds[0]), module_sid)
 
     def test_score_done_failure_includes_gap_details(self):
         root = self.register("req", os.path.join(self.tmp.name, "req"))

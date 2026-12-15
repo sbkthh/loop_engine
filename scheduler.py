@@ -1666,13 +1666,15 @@ def run_requirement(name, module=None, only_action=None, force=False):
                     **inner.get("context", {}),
                     "previous_result": prev_result}}
                 payload["directives"] = inner
-            # session id stable per (root, module_key): all steps within one
-            # module-run share a session, so spec Read / project exploration
-            # carry forward across CLASSIFY → SCORE → MAKER → CHECKER. A
-            # retry gets a fresh id (attempt-scoped) so the failed attempt's
-            # context cannot bias the replay.
+            # session id stable per (root, module_key): non-SCORE steps share
+            # a session so exploration carries across MAKER → CHECKER. A
+            # non-SCORE retry gets an attempt-scoped id so the failed attempt's
+            # context cannot bias the replay. SCORE always uses a fresh
+            # session: it must judge the spec independently, and a reused
+            # session anchors on its prior scores (first sample kept
+            # returning 100).
             module_key = directives.get("module") or "global"
-            if action == SCORE and score_resampled:
+            if action == SCORE:
                 sid = str(uuid.uuid4())
             elif retries > 0:
                 sid = str(uuid.uuid5(uuid.NAMESPACE_URL,

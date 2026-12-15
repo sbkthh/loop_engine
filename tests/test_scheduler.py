@@ -986,6 +986,29 @@ class TestRun(SchedulerBase):
         self.assertIn("run req: start", log)
         self.assertIn("finished (idle)", log)
 
+    def test_gray_list_run_resets_attempts(self):
+        """Gray-list stops are clean runs that intentionally keep the pending
+        entry for resume, so they must not accumulate the crash-loop counter."""
+        root = self._register_pending("req")
+        data = scheduler.load_pending()
+        entry = scheduler._find_entry(data, "req")
+        entry["attempts"] = scheduler.MAX_AUTO_RETRIES
+        entry["last_attempt_at"] = "t"
+        scheduler._save_pending(data)
+        fake = self._fake_run(next_actions=["CHECKER"],
+                              commit_next="_GRAY_LIST_")
+
+        with mock.patch.object(scheduler.subprocess, "run", side_effect=fake), \
+                mock.patch.object(scheduler, "notify_text"):
+            result = scheduler.run_requirement("req")
+
+        self.assertEqual(result["end"], "gray_list")
+        stored = scheduler._find_entry(scheduler.load_pending(), "req")
+        self.assertIsNotNone(stored)
+        self.assertTrue(stored["approved"])
+        self.assertEqual(stored["attempts"], 0)
+        self.assertNotIn("suspended", stored)
+
     def test_run_refuses_to_start_when_the_gate_executable_is_missing(self):
         """The final gate runs in this process's environment, not a login
         shell: a daemon without mvn on PATH must fail before the first agent

@@ -195,13 +195,19 @@ def _bump_attempt(entry):
 
     A clean run clears its pending entry, so this counter only accumulates
     when runs die before their finally block (kill -9/OOM) and poll keeps
-    re-approving the entry.
+    re-approving the entry. Gray-list stops are clean but keep the entry for
+    resume, so they reset the counter instead of clearing approval.
     """
     entry["attempts"] = int(entry.get("attempts", 0)) + 1
     entry["last_attempt_at"] = datetime.datetime.now().isoformat()
     if entry["attempts"] > MAX_AUTO_RETRIES:
         entry["approved"] = False
         entry["suspended"] = True
+
+
+def _reset_attempts(entry):
+    entry["attempts"] = 0
+    entry.pop("suspended", None)
 
 
 def _find_entry(data, name):
@@ -1856,6 +1862,8 @@ def run_requirement(name, module=None, only_action=None, force=False):
         _log(f"run {name}: finished ({end}) after {steps} step(s)")
         return {"requirement": name, "steps": steps, "end": end}
     finally:
+        if end == "gray_list":
+            _update_pending(name, _reset_attempts)
         release_lock(root)
         if end != "gray_list" and not only_action:
             # a score-only run must not consume an approval granted earlier

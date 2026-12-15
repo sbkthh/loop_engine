@@ -1180,9 +1180,12 @@ def _end_message(name, end, steps, elapsed_min, failure_detail, root,
         ok = m.get("status") == READY
         tail = (f"回复「批准执行 {name}」开始实现" if ok
                 else "完善 spec 后再说「评分」重评")
-        return (f"{base}{md_color('SCORE 完成', 'info')}："
-                f"{md_bold(short)} {score}/100"
-                f"（{'可执行' if ok else '待完善'}）。{tail}")
+        msg = (f"{base}{md_color('SCORE 完成', 'info')}："
+               f"{md_bold(short)} {score}/100"
+               f"（{'可执行' if ok else '待完善'}）。{tail}")
+        if ok or m.get("last_score") is None:
+            return msg
+        return msg + "\n" + _score_gap_text(m)
     if end == "unexpected_action":
         return (f"{base}{md_color('评分未执行', 'warning')}："
                 f"{failure_detail or end}，共 {steps} 步，"
@@ -1598,6 +1601,7 @@ def run_requirement(name, module=None, only_action=None, force=False):
         same_action = 0
         last_action = None
         retries = 0
+        score_resampled = False
         failure_detail = None
         prev_result = None  # previous step's result.md content, fed to next step
         end = "max_steps"
@@ -1668,7 +1672,9 @@ def run_requirement(name, module=None, only_action=None, force=False):
             # retry gets a fresh id (attempt-scoped) so the failed attempt's
             # context cannot bias the replay.
             module_key = directives.get("module") or "global"
-            if retries > 0:
+            if action == SCORE and score_resampled:
+                sid = str(uuid.uuid4())
+            elif retries > 0:
                 sid = str(uuid.uuid5(uuid.NAMESPACE_URL,
                                      f"{root}:{module_key}:retry{retries}"))
             else:
@@ -1792,6 +1798,24 @@ def run_requirement(name, module=None, only_action=None, force=False):
                     continue
                 end = "commit_error"
                 break
+            resampling = action == SCORE and score_resampled
+            if resampling:
+                score_resampled = False
+            if (action == SCORE and not resampling and not score_resampled
+                    and commit.get("status") == READY
+                    and commit.get("next_action") == MAKER_STEP0):
+                mkey = commit.get("module") or module_key
+                sm = StateManager(root)
+                st = sm.load()
+                m = (st.get("modules") or {}).get(mkey) or {}
+                StateManager.set_current(
+                    st, mkey, SCORE, m.get("maker_attempt", 0))
+                sm.save(st)
+                score_resampled = True
+                same_action = 0
+                _log(f"run {name}: SCORE passed first sample; "
+                     f"re-scoring in a fresh session")
+                continue
             steps += 1
             retries = 0  # per-step retry counter, sid formula depends on it
             # before the progress notify: a red final test run still returns

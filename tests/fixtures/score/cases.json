@@ -1,0 +1,92 @@
+{
+  "cases": [
+    {
+      "id": "f5ce702f",
+      "file": "f5ce702f-rf-inbound-box-swap.md",
+      "md5": "f5ce702f63b4747b11dee79716d9e45e",
+      "change_id": "guangzhou-automation-inbound-v1",
+      "module_name": "rf-inbound-box-swap",
+      "label": "rf-inbound-box-swap 10:43 forced re-score (85 FAIL)",
+      "known_gaps": [
+        "20 余处分支缺 Scenario（完成幂等三态、下发失败超时、空输入/日志分支等）",
+        "DFT_RCV_LOC / MRO_INB_LOTATTR_RULE / kh_service_log 未进字段段",
+        "六个 RF 端点仅声明方法均为 POST，缺少逐端点方法/请求字段标注争议"
+      ]
+    },
+    {
+      "id": "df487fbd",
+      "file": "df487fbd-rf-unbox-v2.md",
+      "md5": "df487fbdafa9b08c32ea8f0ee8c6a62c",
+      "change_id": "guangzhou-automation-inbound-v1",
+      "module_name": "rf-unbox-v2",
+      "label": "rf-unbox-v2 17:58 score 82 FAIL (round 1)",
+      "known_gaps": [
+        "超重/max_weight=0、下发失败超时、五类混放、MQ 日志失败缺 Scenario",
+        "serviceKey / kh_service_log / qtyRp* 字段缺口",
+        "docLineNo Integer 与 doc_line_no String 类型矛盾"
+      ]
+    },
+    {
+      "id": "7879c134",
+      "file": "7879c134-rf-unbox-v2.md",
+      "md5": "7879c13422a947d70e9cd034a3b76944",
+      "change_id": "guangzhou-automation-inbound-v1",
+      "module_name": "rf-unbox-v2",
+      "label": "rf-unbox-v2 18:04 score 84 FAIL (round 2)",
+      "known_gaps": [
+        "同 SKU 货主不一致、源箱无此 SKU、非自动化目标箱完成缺 Scenario",
+        "lotAtt04Desc/lotAtt07Desc、firstInboundDate、workId 字段缺口",
+        "sendInboundDetail 内部接口与六个 RF 端点缺完整契约"
+      ]
+    },
+    {
+      "id": "8baf324a",
+      "file": "8baf324a-rf-unbox-v2.md",
+      "md5": "8baf324ad9c73e9f3b09ee72c3e4a277",
+      "change_id": "guangzhou-automation-inbound-v1",
+      "module_name": "rf-unbox-v2",
+      "label": "rf-unbox-v2 18:08 score 84 FAIL (round 3)",
+      "known_gaps": [
+        "库存查看 SCAN/BOX 汇总、自动化目标箱下发成功缺 Scenario",
+        "workId 与生产者 user 键名不一致；cellNo/lotAttXX 缺类型来源",
+        "complete 请求缺 sourceTraceId；docLineNo 类型冲突"
+      ]
+    },
+    {
+      "id": "eb7795a9",
+      "file": "eb7795a9-rf-unbox-v2.md",
+      "md5": "eb7795a91e9e63900e12525f60a5ceb8",
+      "change_id": "guangzhou-automation-inbound-v1",
+      "module_name": "rf-unbox-v2",
+      "label": "rf-unbox-v2 18:13 score 85 FAIL (round 4)",
+      "known_gaps": [
+        "非自动化目标箱直接进入扫描 SKU 与第 4 项校验冲突",
+        "任务表未列 fmId；cellNo/serviceKey 扫描值来源缺字段支撑",
+        "内部接口请求未含 RF 扫描值/格口号"
+      ]
+    },
+    {
+      "id": "3f34dfec",
+      "file": "3f34dfec-rf-unbox-v2.md",
+      "md5": "3f34dfec4513cb4b4313e00c9b6ea128",
+      "change_id": "guangzhou-automation-inbound-v1",
+      "module_name": "rf-unbox-v2",
+      "label": "rf-unbox-v2 18:21 score 92 PASS (round 5)",
+      "known_gaps": [
+        "act_transaction_log 未给字段/类型/约束",
+        "cellNo 可空缺省取 containerNo 未限定常规箱"
+      ]
+    },
+    {
+      "id": "30bcfd08",
+      "file": "30bcfd08-rf-standard-receipt.md",
+      "md5": "30bcfd08b884cb52f51739829b829d9b",
+      "change_id": "guangzhou-automation-inbound-v1",
+      "module_name": "rf-standard-receipt",
+      "label": "rf-standard-receipt 12-15 score 95 PASS",
+      "known_gaps": [
+        "批次待上架占用反向 Scenario、格口箱前缀聚合 Scenario 未覆盖"
+      ]
+    }
+  ]
+}

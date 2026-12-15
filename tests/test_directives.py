@@ -457,15 +457,23 @@ class TestScoreOutputContract(unittest.TestCase):
              "spec_hash": "abc", "maker_attempt": 1,
              "hard_errors": [], "review_issues": [],
              "files_created": [], "files_modified": []}
-        self.fmt = build(SCORE, "chg/m", m,
-                         self.root)["directives"]["output_format"]
+        self.payload = build(SCORE, "chg/m", m, self.root)["directives"]
+        self.fmt = self.payload["output_format"]
 
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_output_format_asks_for_cross_detail(self):
-        """FAIL 是把分数封顶到 85 的硬闸，却从来没有明细可渲染。"""
-        self.assertIn('"cross_consistency_detail"', self.fmt)
+    def test_output_format_asks_for_structured_contradictions(self):
+        """FAIL 是把分数封顶到 85 的硬闸，且必须由验真后的矛盾列表推出。"""
+        self.assertIn('"cross_contradictions"', self.fmt)
+        self.assertIn("do NOT output score", self.fmt)
+        self.assertIn("Only all four dimensions strong can PASS", self.fmt)
+
+    def test_directive_injects_deterministic_spec_facts(self):
+        facts = self.payload["context"]["spec_facts"]
+        self.assertEqual(
+            set(facts), {"line_count", "requirements", "scenarios",
+                         "ambiguity_markers", "ambiguity_lines"})
 
     def test_output_format_enforces_gap_discipline(self):
         self.assertIn("do NOT restate", self.fmt)

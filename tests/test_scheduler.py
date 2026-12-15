@@ -3165,6 +3165,95 @@ class TestRegate(SchedulerBase):
         self.assertIn("error", scheduler.regate_requirement("nope"))
 
 
+class TestScoreDoubleSampling(SchedulerBase):
+    """A PASS is confirmed by a second SCORE in a fresh session; only the
+    second result can advance the module (false PASS is the harmful error)."""
+
+    def _run(self, commit_payloads, next_actions=None, only_action="SCORE"):
+        root = self._register_pending("req")
+        next_q = list(next_actions or [])
+        commits = list(commit_payloads)
+        agent_cmds = []
+        next_calls = []
+
+        def fake_run(cmd, **kwargs):
+            if any("__main__.py" in part for part in cmd):
+                sub = cmd[cmd.index(next(p for p in cmd
+                                         if "__main__.py" in p)) + 1]
+                if sub == "next":
+                    next_calls.append(1)
+                    action = next_q.pop(0) if next_q else "SCORE"
+                    return types.SimpleNamespace(
+                        stdout=json.dumps({"action": action,
+                                           "module": "c/m"}),
+                        stderr="", returncode=0)
+                if sub == "commit":
+                    payload = commits.pop(0)
+                    return types.SimpleNamespace(
+                        stdout=json.dumps(payload), stderr="", returncode=0)
+            if any("qodercli" in part for part in cmd):
+                agent_cmds.append(cmd)
+            return types.SimpleNamespace(stdout="", stderr="", returncode=0)
+
+        with mock.patch.object(scheduler.subprocess, "run",
+                               side_effect=fake_run):
+            if only_action:
+                result = scheduler.run_requirement(
+                    "req", only_action=only_action)
+            else:
+                result = scheduler.run_requirement("req")
+        return root, result, agent_cmds, next_calls
+
+    @staticmethod
+    def _sid(cmd):
+        for flag in ("--session-id", "--resume"):
+            if flag in cmd:
+                return cmd[cmd.index(flag) + 1]
+        return None
+
+    def _pass(self):
+        return {"action": "SCORE", "module": "c/m",
+                "next_action": "MAKER_STEP0", "status": "READY"}
+
+    def test_first_pass_triggers_second_sample_in_fresh_session(self):
+        root, result, cmds, _ = self._run(
+            [self._pass(), self._pass()], next_actions=["SCORE", "SCORE"])
+        self.assertEqual(result["end"], "score_done")
+        self.assertEqual(result["steps"], 1)
+        self.assertEqual(len(cmds), 2)
+        first, second = self._sid(cmds[0]), self._sid(cmds[1])
+        self.assertNotEqual(first, second)
+        self.assertFalse(scheduler.is_locked(root))
+
+    def test_second_sample_failure_stops_before_maker(self):
+        _, result, cmds, next_calls = self._run(
+            [self._pass(),
+             {"action": "SCORE", "module": "c/m",
+              "next_action": None, "status": "NEEDS_REFINEMENT"}],
+            next_actions=["SCORE", "SCORE", "MAKER_STEP0"],
+            only_action=None)
+        self.assertEqual(len(cmds), 2)
+        self.assertEqual(len(next_calls), 2)
+        self.assertEqual(result["end"], "no_advance")
+
+    def test_first_failure_does_not_resample(self):
+        _, result, cmds, _ = self._run(
+            [{"action": "SCORE", "module": "c/m",
+              "next_action": None, "status": "NEEDS_REFINEMENT"}],
+            next_actions=["SCORE"])
+        self.assertEqual(result["end"], "score_done")
+        self.assertEqual(len(cmds), 1)
+
+    def test_score_done_failure_includes_gap_details(self):
+        root = self.register("req", os.path.join(self.tmp.name, "req"))
+        _make_state(root, {"c/m": _refined(score=85, cross="PASS")})
+        msg = scheduler._end_message(
+            "req", "score_done", 1, 2, None, root, "c/m", "SCORE")
+        self.assertIn("SCORE 完成", msg)
+        self.assertIn("场景覆盖", msg)
+        self.assertIn("spec.md:248", msg)
+
+
 class TestTimeoutBudgets(unittest.TestCase):
     """COMMIT_TIMEOUT_SECONDS wraps the whole commit subprocess; inside it the
     final gate runs one mvn per bound repo serially, each bounded by

@@ -37,6 +37,7 @@ from parser import (
 )
 import directives
 import report
+import spec_facts
 
 logger = logging.getLogger("loop")
 
@@ -528,8 +529,38 @@ class StateMachine:
         parsed = parse_score(text)
         if not parsed:
             raise ValueError("Output format error: No SCORE block found")
-        score = parsed.get("score")
-        cross = parsed.get("cross_consistency")
+        if parsed.get("structured"):
+            spec_path = derive_spec_path(
+                module.get("change_id", ""), module.get("module_name", ""),
+                self.root_dir)
+            checked = spec_facts.validate_findings(spec_path, parsed)
+            if checked["dropped"]:
+                brief = "；".join(
+                    f"{d.get('kind')}: {d.get('detail')}"
+                    for d in checked["dropped"][:3])
+                raise ValueError(
+                    f"Output format error: unverifiable SCORE evidence "
+                    f"({len(checked['dropped'])}): {brief}")
+            score = checked["score"]
+            cross = checked["cross_consistency"]
+            detail = checked["cross_consistency_detail"]
+            dims = checked["dimensions"]
+            module["score_gap_items"] = checked["gap_items"]
+            module["cross_contradictions"] = checked["cross_contradictions"]
+            module["score_verdicts"] = checked["verdicts"]
+            module["score_validation"] = {
+                "validated": True, "dropped": 0,
+                "hard_floor": checked["hard_floor"]}
+        else:
+            score = parsed.get("score")
+            cross = parsed.get("cross_consistency")
+            detail = parsed.get("cross_consistency_detail")
+            dims = parsed.get("dimensions")
+            module["score_gap_items"] = []
+            module["cross_contradictions"] = []
+            module["score_verdicts"] = None
+            module["score_validation"] = {
+                "validated": False, "dropped": 0, "hard_floor": False}
         if score is None:
             raise ValueError("SCORE field missing from result")
         if cross == "FAIL":
@@ -537,9 +568,7 @@ class StateMachine:
         module["last_score"] = score
         module["score_cross"] = cross
         # unconditional: a conditional write would leave a stale FAIL detail
-        module["cross_consistency_detail"] = parsed.get(
-            "cross_consistency_detail")
-        dims = parsed.get("dimensions")
+        module["cross_consistency_detail"] = detail
         module["score_dimensions"] = dims if isinstance(dims, dict) else None
         # Hash-pinned cache key + trend history: without the hash a later
         # "why did it drop" is unanswerable (spec diff vs model noise).

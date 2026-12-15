@@ -1,5 +1,6 @@
 """Tests for parser.py — all output format parsing (JSON only)."""
 
+import json
 import sys
 import os
 import unittest
@@ -251,6 +252,77 @@ class TestParseScore(unittest.TestCase):
             '"cross_consistency_detail": {"a": 1}}')
         self.assertIsNone(result['cross_consistency_detail'])
         self.assertEqual(result['score'], 80)
+
+
+class TestParseStructuredScore(unittest.TestCase):
+    def _dims(self, **overrides):
+        dims = {
+            "scenario_coverage": {"verdict": "strong", "gaps": []},
+            "field_completeness": {"verdict": "strong", "gaps": []},
+            "api_contract": {"verdict": "strong", "gaps": []},
+            "exception_coverage": {"verdict": "strong", "gaps": []},
+        }
+        dims.update(overrides)
+        return dims
+
+    def _json(self, dims=None, cross=None, **extra):
+        payload = {"dimensions": dims if dims is not None else self._dims()}
+        if cross is not None:
+            payload["cross_contradictions"] = cross
+        payload.update(extra)
+        return json.dumps(payload, ensure_ascii=False)
+
+    def test_structured_without_score_parses(self):
+        result = parse_score(self._json())
+        self.assertTrue(result["structured"])
+        self.assertIsNone(result["score"])
+        self.assertEqual(result["cross_contradictions"], [])
+
+    def test_structured_accepts_gaps_and_contradictions(self):
+        dims = self._dims(scenario_coverage={
+            "verdict": "weak",
+            "gaps": [{"line": 14, "quote": "扫描越库箱", "claim": "缺场景"}],
+        })
+        cross = [{"lines": [48, 44], "quotes": ["DFT_RCV_LOC", "扫描该目标箱"],
+                  "detail": "spec.md:48 与 :44 矛盾"}]
+        result = parse_score(self._json(dims=dims, cross=cross))
+        self.assertTrue(result["structured"])
+        self.assertEqual(len(result["cross_contradictions"]), 1)
+
+    def test_invalid_verdict_is_format_error(self):
+        dims = self._dims(api_contract={"verdict": "ok", "gaps": []})
+        with self.assertRaises(ValueError) as cm:
+            parse_score(self._json(dims=dims))
+        self.assertIn("Output format error", str(cm.exception))
+
+    def test_strong_with_gaps_is_format_error(self):
+        dims = self._dims(field_completeness={
+            "verdict": "strong",
+            "gaps": [{"line": 1, "quote": "x", "claim": "y"}],
+        })
+        with self.assertRaises(ValueError) as cm:
+            parse_score(self._json(dims=dims))
+        self.assertIn("strong but has gaps", str(cm.exception))
+
+    def test_weak_without_gaps_is_format_error(self):
+        dims = self._dims(scenario_coverage={"verdict": "weak", "gaps": []})
+        with self.assertRaises(ValueError) as cm:
+            parse_score(self._json(dims=dims))
+        self.assertIn("weak but has no gaps", str(cm.exception))
+
+    def test_missing_dimension_is_format_error(self):
+        dims = self._dims()
+        del dims["api_contract"]
+        with self.assertRaises(ValueError) as cm:
+            parse_score(self._json(dims=dims))
+        self.assertIn("dimensions.api_contract is missing", str(cm.exception))
+
+    def test_contradiction_needs_two_sides(self):
+        cross = [{"lines": [48], "quotes": ["DFT_RCV_LOC"],
+                  "detail": "single side"}]
+        with self.assertRaises(ValueError) as cm:
+            parse_score(self._json(cross=cross))
+        self.assertIn(">=2 integers", str(cm.exception))
 
 
 class TestParseClassifyChange(unittest.TestCase):

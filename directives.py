@@ -15,6 +15,7 @@ from spec_utils import (
     read_checker_test_commands, read_maker_test_commands,
     find_spec_baseline,
 )
+import spec_facts
 
 # 只有会真正连库/跑验证的步骤才注入 context.json：MAKER 写码要连库取配置、
 # CHECKER 校验要对真实数据。SCORE/CLASSIFY/CODE_REVIEW/ALIGN_DOCS 这些不碰
@@ -91,8 +92,13 @@ def build(action, module_key, module, root_dir=".", rejected_drafts=None,
     d = base["directives"]
 
     if action == SCORE:
+        facts = spec_facts.prompt_facts(spec_facts.extract(spec_path))
+        d["context"]["spec_facts"] = facts
         d["instructions"] = (
-            "Read the spec file. Score it on 5 dimensions:\n"
+            "Read the spec file. `context.spec_facts` is authoritative for "
+            "line_count, requirements, scenarios and ambiguity_markers — do "
+            "not recount them.\n"
+            "Score it on 5 dimensions:\n"
             "1. Scenario coverage (>=5 well-formed Scenarios = strong; 0 = disqualifying)\n"
             "2. Field definition completeness (field tables with non-empty type/source/constraint)\n"
             "3. API contract completeness (HTTP method, request body, response defined)\n"
@@ -108,25 +114,36 @@ def build(action, module_key, module, root_dir=".", rejected_drafts=None,
         d["output_format"] = (
             "Write to .loop/result.md ONLY a single JSON object — no markdown, "
             "no code fences, no commentary:\n"
-            '{"score": 87, "cross_consistency": "FAIL", '
-            '"cross_consistency_detail": "spec.md:342 的分支判定依赖 '
-            'callbackType，但 :338 请求体表未定义该字段", '
-            '"dimensions": {"scenario_coverage": "spec.md:101 未定义取数失败'
-            '时的降级口径；spec.md:434 未定义 SKU+仓位 键冲突的处置", '
-            '"field_completeness": "ok", "api_contract": "ok", '
-            '"exception_coverage": "ok", "ambiguity_markers": 3}}\n'
-            "score: 0-100 integer. cross_consistency: PASS or FAIL "
-            "(FAIL when any cross-ref check fails; score is then capped at 85).\n"
-            "cross_consistency_detail: omit when PASS. When FAIL, ONE sentence "
-            "naming both sides of the contradiction with their spec.md line "
-            "refs — this is the only explanation of the cap the user ever sees.\n"
-            "dimensions: for every dimension below strong, state the CONCRETE "
-            "gap in Chinese (exactly which scenario/field/API/edge case is "
-            "missing or contradicts); write \"ok\" when strong. "
-            "Gap discipline — do NOT restate what passed (no 达标 / 本维度 ok "
-            "clauses); start each gap with its spec.md line ref; keep each gap "
-            "under 100 chars; separate gaps with ；.\n"
-            "ambiguity_markers: count of TBD/TODO/待定/待确认 markers."
+            '{"cross_contradictions": [{"lines": [342, 338], '
+            '"quotes": ["分支判定依赖 callbackType", "请求体表"], '
+            '"detail": "spec.md:342 的分支判定依赖 callbackType，'
+            '但 :338 请求体表未定义"}], '
+            '"dimensions": {'
+            '"scenario_coverage": {"verdict": "weak", "gaps": ['
+            '{"line": 101, "quote": "取数失败", '
+            '"claim": "未定义取数失败时的降级口径"}]}, '
+            '"field_completeness": {"verdict": "strong", "gaps": []}, '
+            '"api_contract": {"verdict": "strong", "gaps": []}, '
+            '"exception_coverage": {"verdict": "strong", "gaps": []}}}\n'
+            "Score and cross-consistency verdict are computed by the runner "
+            "from your verdicts and verified evidence — do NOT output score "
+            "or cross_consistency.\n"
+            "cross_contradictions: [] when PASS; when FAIL list each explicit "
+            "contradiction as {lines, quotes, detail}. Every line must be a "
+            "spec.md line number and every quote a verbatim snippet from that "
+            "line or an adjacent line; unverifiable evidence is rejected. "
+            "detail names both sides with spec.md line refs — this is the "
+            "only explanation of the cross cap the user sees.\n"
+            "dimensions: each is {\"verdict\": \"strong|adequate|weak|missing\", "
+            "\"gaps\": [...]}; anchors: strong=clean, adequate=minor gaps, "
+            "weak=material gaps, missing=hard-floor absence. Only all four "
+            "dimensions strong can PASS; adequate/weak/missing all fail. "
+            "gaps is [] when strong; weak/missing require >=1 gap. "
+            "Each gap is {\"line\": spec.md line number, \"quote\": verbatim "
+            "snippet from that line or an adjacent line, \"claim\": concise "
+            "Chinese description under 100 chars}. Gap discipline — do NOT "
+            "restate what passed (no 达标 / 本维度 ok clauses); keep each claim "
+            "under 100 chars."
         )
 
     elif action == CLASSIFY_CHANGE:

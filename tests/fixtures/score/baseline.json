@@ -1,0 +1,284 @@
+{
+  "captured_at": "2026-12-15",
+  "model": "MiniMax-M4",
+  "rules": "layer1 structured evidence + all-strong-only PASS",
+  "runs_per_case": 2,
+  "summary": {
+    "cases": 7,
+    "runs": 14,
+    "errors": 1,
+    "structured_runs": 13,
+    "pass_runs": 3,
+    "pass_rate": 0.231,
+    "flip_cases": [
+      "7879c134",
+      "3f34dfec"
+    ],
+    "varying_score_cases": [
+      "f5ce702f",
+      "7879c134",
+      "8baf324a",
+      "3f34dfec"
+    ],
+    "dropped_evidence": 0,
+    "mean_score": 84.1,
+    "median_elapsed": 152.65
+  },
+  "cases": [
+    {
+      "id": "f5ce702f",
+      "label": "rf-inbound-box-swap 10:43 forced re-score (85 FAIL)",
+      "runs": [
+        {
+          "score": 85,
+          "cross": "PASS",
+          "verdicts": {
+            "scenario_coverage": "strong",
+            "field_completeness": "strong",
+            "api_contract": "weak",
+            "exception_coverage": "strong"
+          },
+          "gap_count": 3,
+          "contradiction_count": 0,
+          "dropped": 0,
+          "structured": true,
+          "hard_floor": false,
+          "elapsed": 121.54
+        },
+        {
+          "score": 74,
+          "cross": "PASS",
+          "verdicts": {
+            "scenario_coverage": "strong",
+            "field_completeness": "adequate",
+            "api_contract": "weak",
+            "exception_coverage": "strong"
+          },
+          "gap_count": 4,
+          "contradiction_count": 0,
+          "dropped": 0,
+          "structured": true,
+          "hard_floor": false,
+          "elapsed": 152.65
+        }
+      ]
+    },
+    {
+      "id": "df487fbd",
+      "label": "rf-unbox-v2 17:58 score 82 FAIL (round 1)",
+      "runs": [
+        {
+          "score": 78,
+          "cross": "FAIL",
+          "verdicts": {
+            "scenario_coverage": "strong",
+            "field_completeness": "adequate",
+            "api_contract": "adequate",
+            "exception_coverage": "strong"
+          },
+          "gap_count": 4,
+          "contradiction_count": 1,
+          "dropped": 0,
+          "structured": true,
+          "hard_floor": false,
+          "elapsed": 141.36
+        },
+        {
+          "score": 78,
+          "cross": "FAIL",
+          "verdicts": {
+            "scenario_coverage": "strong",
+            "field_completeness": "adequate",
+            "api_contract": "adequate",
+            "exception_coverage": "strong"
+          },
+          "gap_count": 5,
+          "contradiction_count": 2,
+          "dropped": 0,
+          "structured": true,
+          "hard_floor": false,
+          "elapsed": 128.76
+        }
+      ]
+    },
+    {
+      "id": "7879c134",
+      "label": "rf-unbox-v2 18:04 score 84 FAIL (round 2)",
+      "runs": [
+        {
+          "score": 100,
+          "cross": "PASS",
+          "verdicts": {
+            "scenario_coverage": "strong",
+            "field_completeness": "strong",
+            "api_contract": "strong",
+            "exception_coverage": "strong"
+          },
+          "gap_count": 0,
+          "contradiction_count": 0,
+          "dropped": 0,
+          "structured": true,
+          "hard_floor": false,
+          "elapsed": 188.17
+        },
+        {
+          "score": 85,
+          "cross": "FAIL",
+          "verdicts": {
+            "scenario_coverage": "strong",
+            "field_completeness": "strong",
+            "api_contract": "strong",
+            "exception_coverage": "adequate"
+          },
+          "gap_count": 3,
+          "contradiction_count": 2,
+          "dropped": 0,
+          "structured": true,
+          "hard_floor": false,
+          "elapsed": 162.08
+        }
+      ]
+    },
+    {
+      "id": "8baf324a",
+      "label": "rf-unbox-v2 18:08 score 84 FAIL (round 3)",
+      "runs": [
+        {
+          "score": 85,
+          "cross": "FAIL",
+          "verdicts": {
+            "scenario_coverage": "strong",
+            "field_completeness": "strong",
+            "api_contract": "strong",
+            "exception_coverage": "strong"
+          },
+          "gap_count": 0,
+          "contradiction_count": 2,
+          "dropped": 0,
+          "structured": true,
+          "hard_floor": false,
+          "elapsed": 180.06
+        },
+        {
+          "score": 67,
+          "cross": "FAIL",
+          "verdicts": {
+            "scenario_coverage": "strong",
+            "field_completeness": "adequate",
+            "api_contract": "adequate",
+            "exception_coverage": "adequate"
+          },
+          "gap_count": 5,
+          "contradiction_count": 3,
+          "dropped": 0,
+          "structured": true,
+          "hard_floor": false,
+          "elapsed": 146.46
+        }
+      ]
+    },
+    {
+      "id": "eb7795a9",
+      "label": "rf-unbox-v2 18:13 score 85 FAIL (round 4)",
+      "runs": [
+        {
+          "score": 100,
+          "cross": "PASS",
+          "verdicts": {
+            "scenario_coverage": "strong",
+            "field_completeness": "strong",
+            "api_contract": "strong",
+            "exception_coverage": "strong"
+          },
+          "gap_count": 0,
+          "contradiction_count": 0,
+          "dropped": 0,
+          "structured": true,
+          "hard_floor": false,
+          "elapsed": 315.72
+        },
+        {
+          "dropped": 1,
+          "elapsed": 198.69,
+          "error": "unverifiable SCORE evidence: gap: quote not found at line 9"
+        }
+      ]
+    },
+    {
+      "id": "3f34dfec",
+      "label": "rf-unbox-v2 18:21 score 92 PASS (round 5)",
+      "runs": [
+        {
+          "score": 100,
+          "cross": "PASS",
+          "verdicts": {
+            "scenario_coverage": "strong",
+            "field_completeness": "strong",
+            "api_contract": "strong",
+            "exception_coverage": "strong"
+          },
+          "gap_count": 0,
+          "contradiction_count": 0,
+          "dropped": 0,
+          "structured": true,
+          "hard_floor": false,
+          "elapsed": 152.55
+        },
+        {
+          "score": 85,
+          "cross": "FAIL",
+          "verdicts": {
+            "scenario_coverage": "strong",
+            "field_completeness": "strong",
+            "api_contract": "strong",
+            "exception_coverage": "strong"
+          },
+          "gap_count": 0,
+          "contradiction_count": 1,
+          "dropped": 0,
+          "structured": true,
+          "hard_floor": false,
+          "elapsed": 77.04
+        }
+      ]
+    },
+    {
+      "id": "30bcfd08",
+      "label": "rf-standard-receipt 12-15 score 95 PASS",
+      "runs": [
+        {
+          "score": 78,
+          "cross": "FAIL",
+          "verdicts": {
+            "scenario_coverage": "strong",
+            "field_completeness": "adequate",
+            "api_contract": "adequate",
+            "exception_coverage": "strong"
+          },
+          "gap_count": 7,
+          "contradiction_count": 1,
+          "dropped": 0,
+          "structured": true,
+          "hard_floor": false,
+          "elapsed": 162.42
+        },
+        {
+          "score": 78,
+          "cross": "FAIL",
+          "verdicts": {
+            "scenario_coverage": "strong",
+            "field_completeness": "adequate",
+            "api_contract": "adequate",
+            "exception_coverage": "strong"
+          },
+          "gap_count": 4,
+          "contradiction_count": 1,
+          "dropped": 0,
+          "structured": true,
+          "hard_floor": false,
+          "elapsed": 221.04
+        }
+      ]
+    }
+  ]
+}

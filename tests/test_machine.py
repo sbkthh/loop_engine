@@ -24,6 +24,19 @@ def _score_json(score, cross, detail=None):
     return json.dumps(payload)
 
 
+def _structured_score_json(verdicts=None, gaps=None, contradictions=None):
+    verdicts = verdicts or {}
+    gaps = gaps or {}
+    dims = {}
+    for key in ("scenario_coverage", "field_completeness",
+                "api_contract", "exception_coverage"):
+        items = gaps.get(key, [])
+        verdict = verdicts.get(key, "weak" if items else "strong")
+        dims[key] = {"verdict": verdict, "gaps": items}
+    payload = {"dimensions": dims, "cross_contradictions": contradictions or []}
+    return json.dumps(payload, ensure_ascii=False)
+
+
 def _maker_step0_json(plan_path):
     return json.dumps({"status": "SUCCESS", "plan_path": plan_path})
 
@@ -125,7 +138,9 @@ class TestMachineFullRoundTrip(unittest.TestCase):
         spec_dir = os.path.join(self.root, "openspec/changes/test-change/specs/test-module")
         os.makedirs(spec_dir, exist_ok=True)
         with open(os.path.join(spec_dir, "spec.md"), "w") as f:
-            f.write("# Test Spec\n\n## Scenarios\n\n1. Create item\n")
+            f.write("# Test Spec\n\n### Requirement: Items\n\n"
+                    "#### Scenario: Create item\n"
+                    "- **WHEN** create item\n- **THEN** item exists\n")
         self.key = StateManager.module_key("test-change", "test-module")
 
     def tearDown(self):
@@ -1027,6 +1042,110 @@ class TestMachineFullRoundTrip(unittest.TestCase):
         state = StateManager(self.root).load()
         self.assertIsNone(
             state["modules"][self.key]["cross_consistency_detail"])
+
+    def test_structured_score_all_strong_passes_at_100(self):
+        self._init_module_ready()
+        machine = StateMachine(self.root)
+
+        machine.next()
+        self._write_result(_structured_score_json())
+        r = machine.commit()
+        self.assertEqual(r["next_action"], "MAKER_STEP0")
+
+        module = StateManager(self.root).load()["modules"][self.key]
+        self.assertEqual(module["last_score"], 100)
+        self.assertEqual(module["score_cross"], "PASS")
+        self.assertEqual(module["score_dimensions"]["scenario_coverage"], "ok")
+        self.assertTrue(module["score_validation"]["validated"])
+        self.assertEqual(module["score_verdicts"]["api_contract"], "strong")
+
+    def test_structured_score_adequate_fails(self):
+        self._init_module_ready()
+        machine = StateMachine(self.root)
+
+        machine.next()
+        self._write_result(_structured_score_json(verdicts={
+            k: "adequate" for k in (
+                "scenario_coverage", "field_completeness",
+                "api_contract", "exception_coverage")}))
+        r = machine.commit()
+        self.assertIsNone(r["next_action"])
+
+        module = StateManager(self.root).load()["modules"][self.key]
+        self.assertEqual(module["last_score"], 56)
+        self.assertEqual(module["status"], NEEDS_REFINEMENT)
+
+    def test_structured_score_weak_with_verified_gap_fails(self):
+        self._init_module_ready()
+        machine = StateMachine(self.root)
+
+        machine.next()
+        self._write_result(_structured_score_json(
+            gaps={"scenario_coverage": [
+                {"line": 5, "quote": "Create item", "claim": "缺异常场景"}]}))
+        r = machine.commit()
+        self.assertIsNone(r["next_action"])
+
+        module = StateManager(self.root).load()["modules"][self.key]
+        self.assertEqual(module["last_score"], 85)
+        self.assertEqual(module["score_dimensions"]["scenario_coverage"],
+                         "spec.md:5 缺异常场景")
+        self.assertEqual(len(module["score_gap_items"]), 1)
+        self.assertEqual(module["score_gap_items"][0]["line"], 5)
+
+    def test_structured_cross_fail_requires_verified_contradiction(self):
+        self._init_module_ready()
+        machine = StateMachine(self.root)
+
+        machine.next()
+        self._write_result(_structured_score_json(contradictions=[{
+            "lines": [5, 7],
+            "quotes": ["Create item", "item exists"],
+            "detail": "spec.md:5 与 :7 矛盾",
+        }]))
+        r = machine.commit()
+        self.assertIsNone(r["next_action"])
+
+        module = StateManager(self.root).load()["modules"][self.key]
+        self.assertEqual(module["last_score"], 85)
+        self.assertEqual(module["score_cross"], "FAIL")
+        self.assertEqual(module["cross_consistency_detail"],
+                         "spec.md:5 与 :7 矛盾")
+        self.assertEqual(len(module["cross_contradictions"]), 1)
+
+    def test_structured_unverifiable_quote_triggers_format_repair(self):
+        self._init_module_ready()
+        machine = StateMachine(self.root)
+
+        machine.next()
+        self._write_result(_structured_score_json(
+            gaps={"scenario_coverage": [
+                {"line": 5, "quote": "这句话不在 spec 里",
+                 "claim": "编造缺口"}]}))
+        r = machine.commit()
+        self.assertIn("error", r)
+        self.assertIn("Output format error", r["error"])
+        self.assertIn("unverifiable", r["error"])
+
+        module = StateManager(self.root).load()["modules"][self.key]
+        self.assertIsNone(module.get("last_score"))
+
+    def test_structured_hard_floor_caps_empty_spec_at_89(self):
+        spec_path = os.path.join(
+            self.root, "openspec/changes/test-change/specs/test-module/spec.md")
+        with open(spec_path, "w") as f:
+            f.write("# Test Spec\n\nno scenarios here\n")
+        self._init_module_ready()
+        machine = StateMachine(self.root)
+
+        machine.next()
+        self._write_result(_structured_score_json())
+        r = machine.commit()
+        self.assertIsNone(r["next_action"])
+
+        module = StateManager(self.root).load()["modules"][self.key]
+        self.assertEqual(module["last_score"], 89)
+        self.assertTrue(module["score_validation"]["hard_floor"])
 
     def test_checker_hard_error_retry(self):
         self._init_module_ready()

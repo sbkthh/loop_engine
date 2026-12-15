@@ -164,7 +164,106 @@ def _checker_from_json(data):
     return result
 
 
+_SCORE_VERDICTS = frozenset({"strong", "adequate", "weak", "missing"})
+_SCORED_DIMENSIONS = ("scenario_coverage", "field_completeness",
+                      "api_contract", "exception_coverage")
+
+
+def _is_int(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _validate_structured_dimensions(dims):
+    for dim in _SCORED_DIMENSIONS:
+        if dim not in dims:
+            raise _format_error(f"dimensions.{dim} is missing")
+        entry = dims[dim]
+        if not isinstance(entry, dict):
+            raise _format_error(f"dimensions.{dim} must be an object")
+        verdict = entry.get("verdict")
+        if verdict not in _SCORE_VERDICTS:
+            raise _format_error(
+                f"dimensions.{dim}.verdict must be one of "
+                f"{'/'.join(sorted(_SCORE_VERDICTS))} (got {verdict!r})")
+        gaps = entry.get("gaps")
+        if not isinstance(gaps, list):
+            raise _format_error(f"dimensions.{dim}.gaps must be a list")
+        if verdict == "strong" and gaps:
+            raise _format_error(
+                f"dimensions.{dim} is strong but has gaps")
+        if verdict in ("weak", "missing") and not gaps:
+            raise _format_error(
+                f"dimensions.{dim} is {verdict} but has no gaps")
+        for i, gap in enumerate(gaps):
+            if not isinstance(gap, dict):
+                raise _format_error(
+                    f"dimensions.{dim}.gaps[{i}] must be an object")
+            for field in ("line", "quote", "claim"):
+                if field not in gap:
+                    raise _format_error(
+                        f"dimensions.{dim}.gaps[{i}] missing '{field}'")
+            if not _is_int(gap["line"]):
+                raise _format_error(
+                    f"dimensions.{dim}.gaps[{i}].line must be an integer")
+            if not isinstance(gap["quote"], str) or not gap["quote"].strip():
+                raise _format_error(
+                    f"dimensions.{dim}.gaps[{i}].quote must be a non-empty string")
+            if not isinstance(gap["claim"], str) or not gap["claim"].strip():
+                raise _format_error(
+                    f"dimensions.{dim}.gaps[{i}].claim must be a non-empty string")
+
+
+def _validate_cross_contradictions(raw):
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise _format_error("'cross_contradictions' must be a list")
+    parsed = []
+    for i, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise _format_error(f"cross_contradictions[{i}] must be an object")
+        lines = item.get("lines")
+        quotes = item.get("quotes")
+        detail = item.get("detail")
+        if (not isinstance(lines, list) or len(lines) < 2
+                or not all(_is_int(x) for x in lines)):
+            raise _format_error(
+                f"cross_contradictions[{i}].lines must be >=2 integers")
+        if (not isinstance(quotes, list) or len(quotes) != len(lines)
+                or not all(isinstance(q, str) and q.strip() for q in quotes)):
+            raise _format_error(
+                f"cross_contradictions[{i}].quotes must match lines")
+        if not isinstance(detail, str) or not detail.strip():
+            raise _format_error(
+                f"cross_contradictions[{i}].detail must be a non-empty string")
+        parsed.append({
+            "lines": list(lines),
+            "quotes": [q.strip() for q in quotes],
+            "detail": detail.strip(),
+        })
+    return parsed
+
+
 def _score_from_json(data):
+    raw_dims = data.get("dimensions")
+    structured = (
+        (isinstance(raw_dims, dict)
+         and any(isinstance(v, dict) for v in raw_dims.values()))
+        or "cross_contradictions" in data)
+    if structured:
+        if not isinstance(raw_dims, dict):
+            raise _format_error("'dimensions' must be an object")
+        _validate_structured_dimensions(raw_dims)
+        contradictions = _validate_cross_contradictions(
+            data.get("cross_contradictions"))
+        return {
+            "score": None,
+            "cross_consistency": None,
+            "cross_consistency_detail": None,
+            "dimensions": raw_dims,
+            "structured": True,
+            "cross_contradictions": contradictions,
+        }
     _require_fields(data, "score")
     score = data.get("score")
     if not isinstance(score, int) or isinstance(score, bool):
@@ -175,7 +274,8 @@ def _score_from_json(data):
             # optional: never raise (a SCORE raise is a commit_error loop)
             "cross_consistency_detail":
                 detail if isinstance(detail, str) and detail.strip() else None,
-            "dimensions": data.get("dimensions")}
+            "dimensions": raw_dims,
+            "structured": False}
 
 
 def _classify_from_json(data):

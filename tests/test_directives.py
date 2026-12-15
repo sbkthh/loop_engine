@@ -459,15 +459,36 @@ class TestScoreOutputContract(unittest.TestCase):
              "files_created": [], "files_modified": []}
         self.fmt = build(SCORE, "chg/m", m,
                          self.root)["directives"]["output_format"]
+        self.instr = build(SCORE, "chg/m", m,
+                           self.root)["directives"]["instructions"]
 
     def tearDown(self):
         self.tmp.cleanup()
+
+    def test_instructions_require_full_fresh_read(self):
+        """Resumed session memory let the agent grep and skip re-reading."""
+        self.assertIn("ENTIRE spec file", self.instr)
+        self.assertIn("prior session memory", self.instr)
+
+    def test_instructions_require_exhaustive_single_pass(self):
+        """A single representative gap per round costs the user round-trips."""
+        self.assertIn("ALL gaps", self.instr)
+        self.assertIn("do not stop after the first", self.instr)
+        self.assertIn("self-check", self.instr)
 
     def test_output_format_asks_for_cross_detail(self):
         """FAIL 是把分数封顶到 85 的硬闸，却从来没有明细可渲染。"""
         self.assertIn('"cross_consistency_detail"', self.fmt)
 
+    def test_output_format_asks_for_all_cross_contradictions(self):
+        self.assertIn("every contradiction", self.fmt)
+
     def test_output_format_enforces_gap_discipline(self):
         self.assertIn("do NOT restate", self.fmt)
         self.assertIn("100 chars", self.fmt)
         self.assertIn("spec.md line", self.fmt)
+
+    def test_output_format_writes_ok_only_when_no_gaps(self):
+        self.assertIn("ALL concrete gaps", self.fmt)
+        self.assertIn('write "ok" ONLY when the dimension has zero gaps',
+                      self.fmt)

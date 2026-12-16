@@ -3096,6 +3096,112 @@ class TestScoreOnly(SchedulerBase):
         self.assertFalse(scheduler.is_locked(root))
 
 
+class TestScorePrecheck(SchedulerBase):
+    """Deterministic spec consistency precheck gates SCORE before any model."""
+
+    conflict_spec = (
+        "### Requirement: 时序\n"
+        "采集判定已在扫描跟踪号前完成。\n"
+        "采集判定应在扫描跟踪号后执行。\n"
+    )
+
+    def _spec_path(self, root):
+        return os.path.join(
+            root, "openspec", "changes", "c", "specs", "m", "spec.md")
+
+    def _fake_score_run(self, spec_path, commit=None):
+        calls = {"agent": 0}
+
+        def fake_run(cmd, **kwargs):
+            if any("__main__.py" in part for part in cmd):
+                idx = next(i for i, part in enumerate(cmd)
+                           if "__main__.py" in part)
+                sub = cmd[idx + 1]
+                if sub == "next":
+                    payload = {
+                        "action": "SCORE",
+                        "module": "c/m",
+                        "directives": {"spec_path": spec_path,
+                                       "context": {}},
+                    }
+                    return types.SimpleNamespace(
+                        stdout=json.dumps(payload), stderr="", returncode=0)
+                if sub == "commit":
+                    out = commit or {"action": "SCORE", "next_action": None}
+                    return types.SimpleNamespace(
+                        stdout=json.dumps(out), stderr="", returncode=0)
+            if any("qodercli" in part for part in cmd):
+                calls["agent"] += 1
+            return types.SimpleNamespace(stdout="", stderr="", returncode=0)
+        return fake_run, calls
+
+    def test_score_only_precheck_blocks_before_agent_and_preserves_state(self):
+        root = self._register_pending("req")
+        spec_path = self._spec_path(root)
+        with open(spec_path, "w") as f:
+            f.write(self.conflict_spec)
+        fake, calls = self._fake_score_run(spec_path)
+        with mock.patch.object(scheduler.subprocess, "run", side_effect=fake):
+            result = scheduler.run_requirement(
+                "req", module="c/m", only_action="SCORE")
+
+        self.assertEqual(result["end"], "precheck_failed")
+        self.assertEqual(result["steps"], 0)
+        self.assertEqual(result["findings"][0]["kind"], "timing_conflict")
+        self.assertIn("timing_conflict", result["error"])
+        self.assertEqual(calls["agent"], 0)
+        state = json.load(open(os.path.join(root, ".loop", "state.json")))
+        module = state["modules"]["c/m"]
+        self.assertEqual(module["status"], "READY")
+        self.assertNotIn("last_score", module)
+        self.assertNotIn("score_history", module)
+        notice = scheduler.notify_text.call_args[0][0]
+        self.assertIn("预检未通过", notice)
+        self.assertIn("spec.md:", notice)
+        self.assertIn("timing_conflict", notice)
+        self.assertFalse(scheduler.is_locked(root))
+
+    def test_skip_precheck_lets_score_run(self):
+        root = self._register_pending("req")
+        spec_path = self._spec_path(root)
+        with open(spec_path, "w") as f:
+            f.write(self.conflict_spec)
+        fake, calls = self._fake_score_run(spec_path)
+        with mock.patch.object(scheduler.subprocess, "run", side_effect=fake):
+            result = scheduler.run_requirement(
+                "req", module="c/m", only_action="SCORE", skip_precheck=True)
+
+        self.assertEqual(result["end"], "score_done")
+        self.assertEqual(result["steps"], 1)
+        self.assertEqual(calls["agent"], 1)
+
+    def test_full_run_precheck_stops_score_step(self):
+        root = self._register_pending("req")
+        spec_path = self._spec_path(root)
+        with open(spec_path, "w") as f:
+            f.write(self.conflict_spec)
+        fake, calls = self._fake_score_run(spec_path)
+        with mock.patch.object(scheduler.subprocess, "run", side_effect=fake):
+            result = scheduler.run_requirement("req")
+
+        self.assertEqual(result["end"], "precheck_failed")
+        self.assertEqual(result["steps"], 0)
+        self.assertEqual(calls["agent"], 0)
+        notice = scheduler.notify_text.call_args[0][0]
+        self.assertIn("预检未通过", notice)
+
+    def test_cli_score_and_run_accept_skip_precheck(self):
+        import cli
+        for argv in (["loop_engine", "score", "req", "--skip-precheck"],
+                     ["loop_engine", "run", "req", "--skip-precheck"]):
+            with mock.patch.object(sys, "argv", argv), \
+                    mock.patch.object(scheduler, "run_requirement",
+                                      return_value={"end": "done"}) as run, \
+                    mock.patch("builtins.print"):
+                cli.main()
+            self.assertTrue(run.call_args.kwargs.get("skip_precheck"))
+
+
 class TestRegate(SchedulerBase):
     """「重跑门禁」: a gate block is lifted by re-running the gate alone. The
     soundness rule lives in spec_utils.regate_refusal (tested there against a

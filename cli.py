@@ -884,7 +884,8 @@ def cmd_approve(args):
 
 def cmd_run(args):
     result = scheduler.run_requirement(
-        args.requirement, module=getattr(args, "module", None))
+        args.requirement, module=getattr(args, "module", None),
+        skip_precheck=getattr(args, "skip_precheck", False))
     print(json.dumps(result, indent=2, ensure_ascii=False))
     if "error" in result:
         sys.exit(1)
@@ -893,7 +894,8 @@ def cmd_run(args):
 def cmd_score(args):
     result = scheduler.run_requirement(
         args.requirement, module=getattr(args, "module", None),
-        only_action=SCORE, force=getattr(args, "force", False))
+        only_action=SCORE, force=getattr(args, "force", False),
+        skip_precheck=getattr(args, "skip_precheck", False))
     print(json.dumps(result, indent=2, ensure_ascii=False))
     if "error" in result:
         sys.exit(1)
@@ -1509,6 +1511,9 @@ def main():
     p.add_argument("requirement", help="Requirement name")
     p.add_argument("--module", default=None,
                    help="Pin to one module key (change_id/module_name)")
+    p.add_argument("--skip-precheck", action="store_true",
+                   help="Skip deterministic spec consistency precheck before "
+                        "SCORE")
     p.set_defaults(func=cmd_run)
 
     p = sub.add_parser("score", parents=[common],
@@ -1519,6 +1524,9 @@ def main():
                         "scorable module")
     p.add_argument("--force", action="store_true",
                    help="Re-score even when the spec bytes are unchanged")
+    p.add_argument("--skip-precheck", action="store_true",
+                   help="Skip deterministic spec consistency precheck before "
+                        "SCORE")
     p.set_defaults(func=cmd_score)
 
     p = sub.add_parser("regate", parents=[common],

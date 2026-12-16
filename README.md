@@ -364,12 +364,14 @@ loop_engine status --root ~/loop-work/cross-dock
 `next` 路由到 SCORE 时：
 
 1. `next` → 输出 directives，包含 `spec_path` 和评分标准
-2. 打开 spec 文件，对照评分标准打分，将结果写入 `.loop/result.md`（格式按 directives 要求）
-3. 第一次 `commit` 只校验并暂存第 1 次采样（返回 `next_action=SCORE`）；
+2. 默认先跑确定性口径预检（`spec_consistency.py`）：开关场景前置、KLS 入站/出站公共头、同一动作前/后时序、并列条件报错文案的 Scenario 覆盖、校验项数与被引用定义是否一致。
+   有 finding 时不调用模型、不写 `score_history`、不改状态，直接推送带行号的清单；`--skip-precheck` 可跳过
+3. 打开 spec 文件，对照评分标准打分，将结果写入 `.loop/result.md`（格式按 directives 要求）
+4. 第一次 `commit` 只校验并暂存第 1 次采样（返回 `next_action=SCORE`）；
    在全新 session 再跑一次 SCORE，第二次 `commit` 合并两次结果后才落状态与 `score_history`
-4. 合并规则：逐维取最严 verdict、缺口/跨模块矛盾取并集去重、按合并结果确定性重算分数；
+5. 合并规则：逐维取最严 verdict、缺口/跨模块矛盾取并集去重、按合并结果确定性重算分数；
    两次都全 strong 且无矛盾才 PASS，≥90 转 READY，否则转 NEEDS_REFINEMENT
-5. NEEDS_REFINEMENT：精炼 spec.md，重新打分直到 READY
+6. NEEDS_REFINEMENT：精炼 spec.md，重新打分直到 READY
 
 ### 完整链路预览
 
@@ -455,6 +457,8 @@ READY（≥90）或 NEEDS_REFINEMENT（<90），不进入 MAKER。用于「先�
 - 不消耗、也不清除已有的「批准执行」授权；灰名单草稿未裁决时同样拒绝
 - **同 hash 复用**：spec 字节未变（`last_score_hash` == 磁盘 md5）时直接沿用上次评分、不再调用 LLM；
   `--force`（聊天里「强制评分」）才重打。这保证同一份 spec 不会出现两个不同的分数
+- **评分前口径预检**：默认先跑确定性一致性检查，发现机械口径冲突时不调用模型、直接推送行号清单；
+  `--skip-precheck` 仅用于确认预检误报时临时放行
 - 每次评分把 `{hash, 分数, cross, 维度, 缺口数, 矛盾数, 双采样分数, 矛盾摘要}` 追加到模块的
   `score_history`（保留 10 条，`查看评分` 显示趋势）；结项/阻塞时向
   `~/.qoder/loop_engine/score_calibration.jsonl` 追加一行实现期指标，供评分等级校准
@@ -695,7 +699,7 @@ loop_engine close <name> --merge-existing
 loop_engine prune-worktrees <name>
 
 # 只跑 SCORE 一步（不需要"批准执行"；commit 后即停，不进 MAKER）
-loop_engine score <name> [--module <change_id>/<module_name>] [--force]
+loop_engine score <name> [--module <change_id>/<module_name>] [--force] [--skip-precheck]
 
 # 只重跑最终门禁（仅限被门禁阻塞、且阻塞后代码与 spec 未变的模块；绿了直接 SYNCED）
 loop_engine regate <name> [--module <change_id>/<module_name>]

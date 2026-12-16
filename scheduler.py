@@ -22,6 +22,7 @@ import uuid
 import requests  # noqa: E402 — used by notify_pending()
 
 import agent_cli
+import spec_consistency
 from constants import (DATA_DIR, MAX_MAKER_ATTEMPTS, STATUS_TABLE, SCORE,
                        MAKER_STEP0, FINAL_TEST_TIMEOUT_SECONDS, MAX_GATE_REPOS,
                        GATE_BLOCK_KINDS)
@@ -1211,6 +1212,13 @@ def _end_message(name, end, steps, elapsed_min, failure_detail, root,
         if ok or m.get("last_score") is None:
             return msg
         return msg + "\n" + _score_gap_text(m)
+    if end == "precheck_failed":
+        retry = ("再说「评分」重试" if only_action
+                 else f"回复「批准执行 {name}」重试")
+        return (f"{base}{md_color('评分预检未通过', 'warning')}："
+                f"发现口径一致性问题，未调用模型。\n"
+                f"{failure_detail or '发现未说明的口径冲突'}\n"
+                f"修改 spec.md 后{retry}（确认误报可用 --skip-precheck 跳过）")
     if end == "unexpected_action":
         return (f"{base}{md_color('评分未执行', 'warning')}："
                 f"{failure_detail or end}，共 {steps} 步，"
@@ -1572,13 +1580,15 @@ def _prepare_only_action(root, module, action, force=False):
     return {"module": module}
 
 
-def run_requirement(name, module=None, only_action=None, force=False):
+def run_requirement(name, module=None, only_action=None, force=False,
+                    skip_precheck=False):
     """Execute one requirement (or a single module) to completion:
     next → qodercli → commit.
 
     only_action pins the run to a single action (e.g. SCORE) and stops right
     after its commit — no approval, no MAKER chain. force re-scores even when
-    the spec bytes are unchanged.
+    the spec bytes are unchanged. SCORE runs a deterministic consistency
+    precheck first unless skip_precheck is set.
     """
     req = next((r for r in _read_registry() if r.get("name") == name), None)
     if not req:
@@ -1629,6 +1639,7 @@ def run_requirement(name, module=None, only_action=None, force=False):
         failure_detail = None
         prev_result = None  # previous step's result.md content, fed to next step
         end = "max_steps"
+        precheck_findings = []
         missing = [] if only_action else missing_test_executables(
             _bound_repos(root))
         if missing:
@@ -1642,6 +1653,7 @@ def run_requirement(name, module=None, only_action=None, force=False):
                     "error": failure_detail}
         while steps < MAX_TOTAL_STEPS:
             failure_detail = None  # don't leak a retried step's error into a later failure notice
+            precheck_findings = []
             step_start = time.monotonic()
             try:
                 r = subprocess.run(
@@ -1682,6 +1694,18 @@ def run_requirement(name, module=None, only_action=None, force=False):
                 last_action = action
             _log(f"run {name}: step {steps + 1} action={action} "
                  f"module={directives.get('module', '-')}")
+            if action == SCORE and not skip_precheck:
+                spec_path = (directives.get("directives") or {}).get("spec_path")
+                if spec_path and os.path.isfile(spec_path):
+                    precheck_findings = spec_consistency.check(spec_path)
+                if precheck_findings:
+                    failure_detail = spec_consistency.format_findings(
+                        precheck_findings)
+                    _log(f"run {name}: SCORE precheck failed with "
+                         f"{len(precheck_findings)} finding(s): "
+                         f"{json.dumps(precheck_findings, ensure_ascii=False)}")
+                    end = "precheck_failed"
+                    break
             payload = directives
             if prev_result is not None:
                 payload = dict(directives)
@@ -1866,7 +1890,11 @@ def run_requirement(name, module=None, only_action=None, force=False):
                 break
             prev_result = result_text
         _log(f"run {name}: finished ({end}) after {steps} step(s)")
-        return {"requirement": name, "steps": steps, "end": end}
+        result = {"requirement": name, "steps": steps, "end": end}
+        if end == "precheck_failed":
+            result["findings"] = precheck_findings
+            result["error"] = failure_detail
+        return result
     finally:
         if end == "gray_list":
             _update_pending(name, _reset_attempts)

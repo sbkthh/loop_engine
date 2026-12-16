@@ -490,6 +490,25 @@ def _scored_modules(registry, name="ALL"):
     return found
 
 
+def _score_history_label(entry):
+    label = f"{entry.get('score')}({str(entry.get('hash'))[:8]}"
+    extras = []
+    counts = []
+    if entry.get("gap_count") is not None:
+        counts.append(f"缺{entry.get('gap_count')}")
+    if entry.get("contradiction_count") is not None:
+        counts.append(f"矛{entry.get('contradiction_count')}")
+    if counts:
+        extras.append("/".join(counts))
+    samples = entry.get("sample_scores")
+    if isinstance(samples, list) and samples:
+        extras.append("采" + "/".join(
+            "?" if s is None else str(s) for s in samples))
+    if extras:
+        label += "，" + "，".join(extras)
+    return label + ")"
+
+
 def _execute_score_view(name, module, registry, data_dir):
     """Full, untruncated SCORE detail — the second tier behind the push summary."""
     found = _scored_modules(registry, name or "ALL")
@@ -512,8 +531,7 @@ def _execute_score_view(name, module, registry, data_dir):
                 if isinstance(h, dict)]
         if len(hist) > 1:
             lines.append("  历史：" + " → ".join(
-                f"{h.get('score')}({str(h.get('hash'))[:8]})"
-                for h in hist[-5:]))
+                _score_history_label(h) for h in hist[-5:]))
         lines.append("")
     lines.append("修改 spec.md 后回复「完善spec」重新评分")
     return "\n".join(lines)

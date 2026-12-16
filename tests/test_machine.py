@@ -1021,6 +1021,10 @@ class TestMachineFullRoundTrip(unittest.TestCase):
         self.assertEqual(entry["score"], 85)
         self.assertEqual(entry["cross"], "FAIL")
         self.assertEqual(entry["hash"], module["spec_hash"])
+        self.assertEqual(entry["gap_count"], 0)
+        self.assertEqual(entry["contradiction_count"], 1)
+        self.assertEqual(entry["sample_scores"], [95, 95])
+        self.assertEqual(entry["contradiction_details"], ["a vs b"])
         self.assertEqual(module["last_score_hash"], module["spec_hash"])
 
     def test_score_absent_detail_persists_none(self):
@@ -1077,7 +1081,12 @@ class TestMachineFullRoundTrip(unittest.TestCase):
         self.assertEqual(module["score_validation"]["samples"], 2)
         self.assertEqual(module["score_validation"]["sample_scores"], [100, 85])
         self.assertEqual(len(module["score_history"]), 1)
-        self.assertEqual(module["score_history"][0]["score"], 85)
+        history = module["score_history"][0]
+        self.assertEqual(history["score"], 85)
+        self.assertEqual(history["gap_count"], 1)
+        self.assertEqual(history["contradiction_count"], 0)
+        self.assertEqual(history["sample_scores"], [100, 85])
+        self.assertEqual(history["contradiction_details"], [])
         self.assertFalse(os.path.exists(os.path.join(
             self.root, ".loop", "score-sample.json")))
 
@@ -1100,6 +1109,12 @@ class TestMachineFullRoundTrip(unittest.TestCase):
         self.assertEqual(module["cross_consistency_detail"],
                          "spec.md:5 与 :7 矛盾")
         self.assertEqual(len(module["score_history"]), 1)
+        history = module["score_history"][0]
+        self.assertEqual(history["gap_count"], 0)
+        self.assertEqual(history["contradiction_count"], 1)
+        self.assertEqual(history["sample_scores"], [100, 85])
+        self.assertEqual(history["contradiction_details"],
+                         ["spec.md:5 与 :7 矛盾"])
 
     def test_score_invalid_second_sample_keeps_first_staged(self):
         self._init_module_ready()

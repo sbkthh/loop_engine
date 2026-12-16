@@ -650,12 +650,28 @@ class StateMachine:
         module["last_score_hash"] = spec_hash
         history = [h for h in (module.get("score_history") or [])
                    if isinstance(h, dict)]
+        structured = bool(checked.get("structured"))
+        gap_items = checked.get("gap_items") or [] if structured else []
+        cc_items = (checked.get("cross_contradictions") or []
+                    if structured else [])
+        if structured:
+            contradiction_count = len(cc_items)
+            contradiction_details = [
+                c.get("detail") for c in cc_items if c.get("detail")]
+        else:
+            contradiction_count = 1 if cross == "FAIL" and detail else 0
+            contradiction_details = (
+                [detail] if contradiction_count and detail else [])
         history.append({
             "ts": datetime.datetime.now().isoformat(timespec="seconds"),
             "hash": spec_hash,
             "score": score,
             "cross": cross,
             "dims": dims if isinstance(dims, dict) else None,
+            "gap_count": len(gap_items),
+            "contradiction_count": contradiction_count,
+            "sample_scores": checked.get("sample_scores"),
+            "contradiction_details": contradiction_details,
         })
         module["score_history"] = history[-SCORE_HISTORY_RETENTION:]
         if score >= SCORE_THRESHOLD and cross != "FAIL":

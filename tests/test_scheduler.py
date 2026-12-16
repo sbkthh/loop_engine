@@ -2541,6 +2541,25 @@ class TestNotify(SchedulerBase):
         self.assertNotIn("未决标记", out)  # int count, not prose
         self.assertTrue(out.startswith("SCORE 评分不足（82/100）"))
 
+    def test_score_gap_text_shows_dual_samples_and_issue_counts(self):
+        m = _refined(score=85, cross="FAIL", detail="A 与 B 矛盾")
+        m["score_validation"] = {"validated": True, "dropped": 0,
+                                 "hard_floor": False, "samples": 2,
+                                 "sample_scores": [100, 85]}
+        m["score_gap_items"] = [{"dimension": "api_contract", "line": 44,
+                                 "claim": "缺失败响应"}]
+        m["cross_contradictions"] = [{"detail": "A 与 B 矛盾"},
+                                     {"detail": "C 与 D 矛盾"}]
+        out = scheduler._score_gap_text(m)
+        self.assertTrue(out.startswith("SCORE 评分不足（85/100）"))
+        self.assertIn(
+            "本次双采样：100 / 85；合并缺口 1 条、跨章节矛盾 2 条", out)
+
+    def test_score_gap_text_old_module_without_counts_keeps_previous_shape(self):
+        out = scheduler._score_gap_text(_refined())
+        self.assertNotIn("本次双采样", out)
+        self.assertNotIn("合并缺口", out)
+
     def test_score_gap_text_drops_pass_claim_sentences(self):
         out = scheduler._score_gap_text(_refined())
         self.assertNotIn("整体达标", out)
@@ -3368,12 +3387,18 @@ class TestScoreDoubleSampling(SchedulerBase):
 
     def test_score_done_failure_includes_gap_details(self):
         root = self.register("req", os.path.join(self.tmp.name, "req"))
-        _make_state(root, {"c/m": _refined(score=85, cross="PASS")})
+        m = _refined(score=85, cross="PASS")
+        m["score_validation"] = {"samples": 2, "sample_scores": [100, 85]}
+        m["score_gap_items"] = [{"dimension": "scenario_coverage",
+                                 "line": 248, "claim": "缺异常场景"}]
+        m["cross_contradictions"] = []
+        _make_state(root, {"c/m": m})
         msg = scheduler._end_message(
             "req", "score_done", 1, 2, None, root, "c/m", "SCORE")
         self.assertIn("SCORE 完成", msg)
         self.assertIn("场景覆盖", msg)
         self.assertIn("spec.md:248", msg)
+        self.assertIn("本次双采样：100 / 85", msg)
 
 
 class TestTimeoutBudgets(unittest.TestCase):

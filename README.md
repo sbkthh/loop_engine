@@ -455,8 +455,9 @@ READY（≥90）或 NEEDS_REFINEMENT（<90），不进入 MAKER。用于「先�
 - 不消耗、也不清除已有的「批准执行」授权；灰名单草稿未裁决时同样拒绝
 - **同 hash 复用**：spec 字节未变（`last_score_hash` == 磁盘 md5）时直接沿用上次评分、不再调用 LLM；
   `--force`（聊天里「强制评分」）才重打。这保证同一份 spec 不会出现两个不同的分数
-- 每次评分把 `{hash, 分数, cross, 维度}` 追加到模块的 `score_history`（保留 10 条，`查看评分` 显示趋势）；
-  结项/阻塞时向 `~/.qoder/loop_engine/score_calibration.jsonl` 追加一行实现期指标，供评分等级校准
+- 每次评分把 `{hash, 分数, cross, 维度, 缺口数, 矛盾数, 双采样分数, 矛盾摘要}` 追加到模块的
+  `score_history`（保留 10 条，`查看评分` 显示趋势）；结项/阻塞时向
+  `~/.qoder/loop_engine/score_calibration.jsonl` 追加一行实现期指标，供评分等级校准
 - 评分机制后续改进（确定性事实 / 等级门禁）见 `docs/SPEC_SCORE.md`（内部文档、不随仓库分发）
 
 > 有未裁决的灰名单草稿时 `run` 直接拒绝执行（与 `approve`/自动派发同一道闸）：

@@ -1063,6 +1063,24 @@ def _score_gap_text(module, dim_max=_SCORE_DIM_MAX,
             cross = f"{cross}：{detail}"
         head.append(cross)
     lines = ["，".join(head) or "SCORE 评分不足（<90）"]
+    meta = []
+    validation = module.get("score_validation") or {}
+    samples = validation.get("sample_scores")
+    if isinstance(samples, list) and samples:
+        meta.append("本次双采样：" + " / ".join(
+            "?" if s is None else str(s) for s in samples))
+    counts = []
+    if isinstance(module.get("score_gap_items"), list):
+        counts.append(f"合并缺口 {len(module['score_gap_items'])} 条")
+    if isinstance(module.get("cross_contradictions"), list):
+        counts.append(
+            f"跨章节矛盾 {len(module['cross_contradictions'])} 条")
+    if counts:
+        if meta:
+            meta[-1] += "；" + "、".join(counts)
+        else:
+            meta.append("、".join(counts))
+    lines.extend(meta)
     gaps = _score_gaps(module)
     for label, text in gaps[:dim_max]:
         text = re.sub(r"\s+", " ", text).strip()

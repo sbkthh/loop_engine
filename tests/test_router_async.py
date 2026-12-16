@@ -1679,6 +1679,36 @@ def test_score_view_returns_full_detail(monkeypatch, tmp_path):
     assert "完善spec" in reply
 
 
+def test_score_view_shows_samples_counts_and_history_progress(
+        monkeypatch, tmp_path):
+    from state import StateManager
+    root, _ = _make_spec_root(tmp_path)
+    _seed_score(root, "chg1/m1", score=85, cross="FAIL", detail="A 与 B 矛盾")
+    sm = StateManager(root)
+    st = sm.load()
+    m = st["modules"]["chg1/m1"]
+    m["score_validation"] = {"validated": True, "samples": 2,
+                             "sample_scores": [100, 85]}
+    m["score_gap_items"] = []
+    m["cross_contradictions"] = [{"detail": "A 与 B 矛盾"},
+                                 {"detail": "C 与 D 矛盾"}]
+    m["score_history"] = [
+        {"ts": "t1", "hash": "aaaa1111", "score": 89, "cross": "PASS",
+         "dims": {}},
+        {"ts": "t2", "hash": "bbbb2222", "score": 85, "cross": "FAIL",
+         "gap_count": 1, "contradiction_count": 2,
+         "sample_scores": [100, 85]},
+    ]
+    sm.save(st)
+
+    reply = _score_test(monkeypatch, tmp_path,
+                        '{"action":"score_view","requirement":"ALL"}', root)()
+
+    assert "本次双采样：100 / 85；合并缺口 0 条、跨章节矛盾 2 条" in reply
+    assert "89(aaaa1111)" in reply
+    assert "85(bbbb2222，缺1/矛2，采100/85)" in reply
+
+
 def test_score_view_resolves_bare_module_name(monkeypatch, tmp_path):
     """Users type the module name, not the change_id/module key."""
     root, _ = _make_spec_root(tmp_path)

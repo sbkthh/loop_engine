@@ -1696,6 +1696,7 @@ class TestRun(SchedulerBase):
         """Every step shares one prompt, so the ban on reading past verdicts
         belongs there rather than being repeated per action."""
         self.assertIn("result-*.md", scheduler.LOOP_AGENT_PROMPT)
+        self.assertIn("score-sample.json", scheduler.LOOP_AGENT_PROMPT)
         self.assertIn("never read them as", scheduler.LOOP_AGENT_PROMPT)
 
     def test_agent_prompt_forbids_reconstructing_engine_state(self):
@@ -3239,8 +3240,8 @@ class TestRegate(SchedulerBase):
 
 
 class TestScoreDoubleSampling(SchedulerBase):
-    """A PASS is confirmed by a second SCORE in a fresh session; only the
-    second result can advance the module (false PASS is the harmful error)."""
+    """SCORE always runs two independent fresh-session samples; the engine
+    stages sample 1 and only the merged sample-2 commit advances state."""
 
     def _run(self, commit_payloads, next_actions=None, only_action="SCORE"):
         root = self._register_pending("req")
@@ -3284,16 +3285,23 @@ class TestScoreDoubleSampling(SchedulerBase):
                 return cmd[cmd.index(flag) + 1]
         return None
 
+    def _staged(self):
+        return {"action": "SCORE", "module": "c/m",
+                "result": "sample_staged", "next_action": "SCORE",
+                "status": "READY", "score_sample": 1}
+
     def _pass(self):
         return {"action": "SCORE", "module": "c/m",
                 "next_action": "MAKER_STEP0", "status": "READY"}
 
     def test_first_pass_triggers_second_sample_in_fresh_session(self):
-        root, result, cmds, _ = self._run(
-            [self._pass(), self._pass()], next_actions=["SCORE", "SCORE"])
+        root, result, cmds, next_calls = self._run(
+            [self._staged(), self._pass()],
+            next_actions=["SCORE", "SCORE"])
         self.assertEqual(result["end"], "score_done")
         self.assertEqual(result["steps"], 1)
         self.assertEqual(len(cmds), 2)
+        self.assertEqual(len(next_calls), 2)
         first, second = self._sid(cmds[0]), self._sid(cmds[1])
         self.assertNotEqual(first, second)
         module_sid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{root}:c/m"))
@@ -3302,7 +3310,7 @@ class TestScoreDoubleSampling(SchedulerBase):
 
     def test_second_sample_failure_stops_before_maker(self):
         _, result, cmds, next_calls = self._run(
-            [self._pass(),
+            [self._staged(),
              {"action": "SCORE", "module": "c/m",
               "next_action": None, "status": "NEEDS_REFINEMENT"}],
             next_actions=["SCORE", "SCORE", "MAKER_STEP0"],
@@ -3311,15 +3319,52 @@ class TestScoreDoubleSampling(SchedulerBase):
         self.assertEqual(len(next_calls), 2)
         self.assertEqual(result["end"], "no_advance")
 
-    def test_first_failure_does_not_resample(self):
-        root, result, cmds, _ = self._run(
-            [{"action": "SCORE", "module": "c/m",
+    def test_second_sample_does_not_see_first_sample_output(self):
+        root = self._register_pending("req")
+        next_q = ["SCORE", "SCORE"]
+        commits = [self._staged(), self._pass()]
+        result_path = os.path.join(root, ".loop", "result.md")
+        payloads = []
+
+        def fake_run(cmd, **kwargs):
+            if any("__main__.py" in part for part in cmd):
+                sub = cmd[cmd.index(next(p for p in cmd
+                                         if "__main__.py" in p)) + 1]
+                if sub == "next":
+                    action = next_q.pop(0) if next_q else "IDLE"
+                    return types.SimpleNamespace(
+                        stdout=json.dumps({"action": action,
+                                           "module": "c/m",
+                                           "directives": {"context": {}}}),
+                        stderr="", returncode=0)
+                if sub == "commit":
+                    return types.SimpleNamespace(
+                        stdout=json.dumps(commits.pop(0)),
+                        stderr="", returncode=0)
+            if any("qodercli" in part for part in cmd):
+                payloads.append(json.loads(cmd[-1]))
+                with open(result_path, "w") as f:
+                    f.write(f"sample-{len(payloads)}")
+            return types.SimpleNamespace(stdout="", stderr="", returncode=0)
+
+        with mock.patch.object(scheduler.subprocess, "run",
+                               side_effect=fake_run):
+            scheduler.run_requirement("req", only_action="SCORE")
+
+        self.assertEqual(len(payloads), 2)
+        self.assertNotIn(
+            "previous_result", payloads[1]["directives"].get("context", {}))
+
+    def test_first_failure_still_runs_second_sample(self):
+        _, result, cmds, next_calls = self._run(
+            [self._staged(),
+             {"action": "SCORE", "module": "c/m",
               "next_action": None, "status": "NEEDS_REFINEMENT"}],
-            next_actions=["SCORE"])
+            next_actions=["SCORE", "SCORE"])
         self.assertEqual(result["end"], "score_done")
-        self.assertEqual(len(cmds), 1)
-        module_sid = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{root}:c/m"))
-        self.assertNotEqual(self._sid(cmds[0]), module_sid)
+        self.assertEqual(len(cmds), 2)
+        self.assertEqual(len(next_calls), 2)
+        self.assertNotEqual(self._sid(cmds[0]), self._sid(cmds[1]))
 
     def test_score_done_failure_includes_gap_details(self):
         root = self.register("req", os.path.join(self.tmp.name, "req"))

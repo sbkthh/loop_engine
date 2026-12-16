@@ -364,9 +364,11 @@ loop_engine status --root ~/loop-work/cross-dock
 `next` 路由到 SCORE 时：
 
 1. `next` → 输出 directives，包含 `spec_path` 和评分标准
-2. 打开 spec 文件，对照评分标准打分
-3. 将评分结果写入 `.loop/result.md`（格式按 directives 要求）
-4. `commit` → 分数 ≥ 90 转 READY，< 90 转 NEEDS_REFINEMENT
+2. 打开 spec 文件，对照评分标准打分，将结果写入 `.loop/result.md`（格式按 directives 要求）
+3. 第一次 `commit` 只校验并暂存第 1 次采样（返回 `next_action=SCORE`）；
+   在全新 session 再跑一次 SCORE，第二次 `commit` 合并两次结果后才落状态与 `score_history`
+4. 合并规则：逐维取最严 verdict、缺口/跨模块矛盾取并集去重、按合并结果确定性重算分数；
+   两次都全 strong 且无矛盾才 PASS，≥90 转 READY，否则转 NEEDS_REFINEMENT
 5. NEEDS_REFINEMENT：精炼 spec.md，重新打分直到 READY
 
 ### 完整链路预览
@@ -444,8 +446,8 @@ loop_engine score strategic-stockup-system-upgrade            # 自动选唯一�
 loop_engine score strategic-stockup-system-upgrade --module ai-recommend
 ```
 
-只执行 SCORE 一步：commit 后立即停止，状态落在 READY（≥90）或 NEEDS_REFINEMENT（<90），
-不进入 MAKER。用于「先看评分再决定是否批准执行」，也是 spec 精炼后重评的唯一入口
+只执行 SCORE 一步（内部固定两次独立采样并合并）：第二次采样合并 commit 后立即停止，状态落在
+READY（≥90）或 NEEDS_REFINEMENT（<90），不进入 MAKER。用于「先看评分再决定是否批准执行」，也是 spec 精炼后重评的唯一入口
 （NEEDS_REFINEMENT 本来就不能被 approve 驱动）。
 
 - 可评分状态：PARTIAL / READY / NEEDS_REFINEMENT；DRAFT（未登记）、BLOCKED、SYNCED 会被拒绝

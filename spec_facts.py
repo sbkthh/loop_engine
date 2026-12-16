@@ -27,6 +27,7 @@ SCORED_DIMENSIONS = (
 )
 SCORE_VERDICTS = ("strong", "adequate", "weak", "missing")
 _VERDICT_PENALTY = {"strong": 0, "adequate": 11, "weak": 15, "missing": 40}
+_VERDICT_SEVERITY = {v: i for i, v in enumerate(SCORE_VERDICTS)}
 _HARD_FLOOR_CAP = 89
 _CROSS_FAIL_CAP = 85
 
@@ -271,4 +272,113 @@ def validate_findings(spec_path, parsed):
         "dropped": dropped,
         "hard_floor": hard_floor,
         "ambiguity_markers": ambiguity,
+    }
+
+
+def _merge_legacy(checks):
+    scores = [c.get("score") for c in checks if c.get("score") is not None]
+    if not scores:
+        raise ValueError("SCORE score missing from samples")
+    score = min(scores)
+    cross = ("FAIL" if any(c.get("cross_consistency") == "FAIL"
+                           for c in checks)
+             else next((c.get("cross_consistency") for c in checks
+                        if c.get("cross_consistency") is not None), None))
+    if cross == "FAIL":
+        score = min(score, _CROSS_FAIL_CAP)
+    detail = next((c.get("cross_consistency_detail") for c in checks
+                   if c.get("cross_consistency_detail")), None)
+    lowest = min(checks, key=lambda c: c.get("score")
+                 if isinstance(c.get("score"), int) else 10 ** 9)
+    return {
+        "structured": False,
+        "score": score,
+        "dimensions": lowest.get("dimensions"),
+        "verdicts": {},
+        "gap_items": [],
+        "cross_contradictions": [],
+        "cross_consistency": cross,
+        "cross_consistency_detail": detail,
+        "dropped": [],
+        "hard_floor": False,
+        "ambiguity_markers": 0,
+        "sample_count": len(checks),
+        "sample_scores": [c.get("score") for c in checks],
+    }
+
+
+def merge_findings(spec_path, checks):
+    """Merge two-or-more independently validated SCORE samples.
+
+    Deterministic strict merge: worst verdict per dimension, union of
+    verified gaps (deduped by dimension + line + claim), union of verified
+    contradictions (deduped by line/quote evidence), then one score computed
+    from the merged facts. Any failing sample keeps the merged verdict in the
+    FAIL band; PASS requires every sample to be all-strong and contradiction
+    free.
+    """
+    if len(checks) < 2:
+        raise ValueError("Output format error: merge needs two SCORE samples")
+    formats = {bool(c.get("structured")) for c in checks}
+    if len(formats) > 1:
+        raise ValueError(
+            "Output format error: SCORE samples mixed structured and legacy "
+            "formats")
+    if not formats.pop():
+        return _merge_legacy(checks)
+
+    facts = extract(spec_path)
+    verdicts = {}
+    for dim in SCORED_DIMENSIONS:
+        verdicts[dim] = max(
+            (c.get("verdicts", {}).get(dim, "missing") for c in checks),
+            key=lambda v: _VERDICT_SEVERITY.get(v, len(SCORE_VERDICTS)))
+    gap_items = []
+    seen_gaps = set()
+    for check in checks:
+        for gap in check.get("gap_items") or []:
+            key = (gap.get("dimension"), gap.get("line"),
+                   _norm(gap.get("claim")))
+            if key in seen_gaps:
+                continue
+            seen_gaps.add(key)
+            gap_items.append(dict(gap))
+
+    contradictions = []
+    seen_contradictions = set()
+    for check in checks:
+        for cc in check.get("cross_contradictions") or []:
+            evidence = tuple(sorted(
+                (line, _norm(quote))
+                for line, quote in zip(cc.get("lines") or [],
+                                       cc.get("quotes") or [])))
+            if evidence in seen_contradictions:
+                continue
+            seen_contradictions.add(evidence)
+            contradictions.append(cc)
+
+    cross = "FAIL" if contradictions else "PASS"
+    detail = "；".join(cc.get("detail") for cc in contradictions
+                      if cc.get("detail")) or None
+    score, hard_floor = compute_score(facts, verdicts, cross)
+    display_dims = {}
+    for dim in SCORED_DIMENSIONS:
+        rendered = [f"spec.md:{g['line']} {g['claim']}" for g in gap_items
+                    if g.get("dimension") == dim]
+        display_dims[dim] = "；".join(rendered) if rendered else "ok"
+    display_dims["ambiguity_markers"] = facts["ambiguity_markers"]
+    return {
+        "structured": True,
+        "score": score,
+        "dimensions": display_dims,
+        "verdicts": verdicts,
+        "gap_items": gap_items,
+        "cross_contradictions": contradictions,
+        "cross_consistency": cross,
+        "cross_consistency_detail": detail,
+        "dropped": [],
+        "hard_floor": hard_floor,
+        "ambiguity_markers": facts["ambiguity_markers"],
+        "sample_count": len(checks),
+        "sample_scores": [c.get("score") for c in checks],
     }

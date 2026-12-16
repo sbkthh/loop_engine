@@ -164,6 +164,108 @@ class TestValidateFindings(unittest.TestCase):
                           "ambiguity_markers": 0})
 
 
+class TestMergeSamples(unittest.TestCase):
+    def _checked(self, gaps=None, contradictions=None, verdicts=None):
+        return spec_facts.validate_findings(
+            _F5, _parsed(gaps=gaps, contradictions=contradictions,
+                         verdicts=verdicts))
+
+    def test_worst_verdict_and_gap_union_with_one_recomputed_score(self):
+        strong = self._checked()
+        weak_api = self._checked(gaps={"api_contract": [{
+            "line": 44, "quote": "扫描该目标箱", "claim": "缺失败响应"}]})
+
+        out = spec_facts.merge_findings(_F5, [strong, weak_api])
+
+        self.assertTrue(out["structured"])
+        self.assertEqual(out["verdicts"]["api_contract"], "weak")
+        self.assertEqual(out["verdicts"]["scenario_coverage"], "strong")
+        self.assertEqual(out["score"], 85)
+        self.assertEqual(out["cross_consistency"], "PASS")
+        self.assertEqual(len(out["gap_items"]), 1)
+        self.assertIn("spec.md:44", out["dimensions"]["api_contract"])
+        self.assertEqual(out["sample_scores"], [100, 85])
+
+    def test_distinct_gap_dimensions_union_and_both_penalties_apply(self):
+        sample1 = self._checked(gaps={"scenario_coverage": [{
+            "line": 14, "quote": "扫描越库箱作为源",
+            "claim": "缺异常分支"}]})
+        sample2 = self._checked(gaps={"api_contract": [{
+            "line": 44, "quote": "扫描该目标箱",
+            "claim": "缺失败响应"}]})
+
+        out = spec_facts.merge_findings(_F5, [sample1, sample2])
+
+        self.assertEqual(out["verdicts"]["scenario_coverage"], "weak")
+        self.assertEqual(out["verdicts"]["api_contract"], "weak")
+        self.assertEqual(out["score"], 70)
+        self.assertEqual(len(out["gap_items"]), 2)
+        self.assertIn("spec.md:14", out["dimensions"]["scenario_coverage"])
+        self.assertIn("spec.md:44", out["dimensions"]["api_contract"])
+
+    def test_duplicate_gaps_dedupe_by_dimension_line_and_claim(self):
+        gap = {"line": 14, "quote": "扫描越库箱作为源",
+               "claim": "缺异常分支"}
+        sample1 = self._checked(gaps={"scenario_coverage": [gap]})
+        sample2 = self._checked(gaps={"scenario_coverage": [
+            dict(gap, quote="扫描越库箱")]})
+
+        out = spec_facts.merge_findings(_F5, [sample1, sample2])
+
+        self.assertEqual(len(out["gap_items"]), 1)
+        self.assertEqual(out["score"], 85)
+
+    def test_duplicate_contradictions_dedupe_by_evidence(self):
+        cc1 = {"lines": [48, 44], "quotes": ["DFT_RCV_LOC", "扫描该目标箱"],
+               "detail": "spec.md:48 与 :44 矛盾"}
+        cc2 = {"lines": [44, 48], "quotes": ["扫描该目标箱", "DFT_RCV_LOC"],
+               "detail": "反过来表述同一矛盾"}
+        sample1 = self._checked(contradictions=[cc1])
+        sample2 = self._checked(contradictions=[cc2])
+
+        out = spec_facts.merge_findings(_F5, [sample1, sample2])
+
+        self.assertEqual(out["cross_consistency"], "FAIL")
+        self.assertEqual(len(out["cross_contradictions"]), 1)
+        self.assertEqual(out["cross_consistency_detail"],
+                         "spec.md:48 与 :44 矛盾")
+        self.assertEqual(out["score"], 85)
+
+    def test_both_clean_samples_pass_at_100(self):
+        out = spec_facts.merge_findings(_F5, [self._checked(), self._checked()])
+        self.assertEqual(out["score"], 100)
+        self.assertEqual(out["cross_consistency"], "PASS")
+        self.assertEqual(out["gap_items"], [])
+        self.assertEqual(out["cross_contradictions"], [])
+
+    def test_mixed_structured_and_legacy_is_a_format_error(self):
+        structured = self._checked()
+        legacy = spec_facts.validate_findings(_F5, {
+            "score": 95, "cross_consistency": "PASS",
+            "dimensions": {}, "structured": False,
+            "cross_contradictions": [],
+        })
+        with self.assertRaisesRegex(ValueError, "Output format error"):
+            spec_facts.merge_findings(_F5, [legacy, structured])
+
+    def test_legacy_samples_take_lower_score_and_any_cross_fail(self):
+        def legacy(score, cross=None, detail=None):
+            return spec_facts.validate_findings(_F5, {
+                "score": score, "cross_consistency": cross,
+                "cross_consistency_detail": detail,
+                "dimensions": {"scenario_coverage": f"legacy {score}"},
+                "structured": False, "cross_contradictions": [],
+            })
+
+        out = spec_facts.merge_findings(
+            _F5, [legacy(95, "PASS"), legacy(95, "FAIL", "a vs b")])
+        self.assertFalse(out["structured"])
+        self.assertEqual(out["score"], 85)
+        self.assertEqual(out["cross_consistency"], "FAIL")
+        self.assertEqual(out["cross_consistency_detail"], "a vs b")
+        self.assertEqual(out["sample_scores"], [95, 95])
+
+
 class TestDeterministicScore(unittest.TestCase):
     def _checked(self, verdicts, contradictions=None, spec=_F5):
         parsed = _parsed(verdicts=verdicts)

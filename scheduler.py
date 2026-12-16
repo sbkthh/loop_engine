@@ -76,9 +76,10 @@ LOOP_AGENT_PROMPT = (
     "and write your output to .loop/result.md in the specified output format. "
     "The directives may carry 'context.previous_result' — the previous step's "
     "output; use it as context for continuity. "
-    ".loop/result.md and .loop/result-*.md are output-only: never read them as "
-    "input. They hold some past round's verdict, and echoing one instead of "
-    "re-deriving from the current files turns a re-run into a false pass. "
+    ".loop/result.md, .loop/result-*.md and .loop/score-sample.json are "
+    "output-only: never read them as input. They hold some past round's "
+    "verdict, and echoing one instead of re-deriving from the current files "
+    "turns a re-run into a false pass. "
     "Re-read the spec/plan files themselves every time. "
     "If a tool or CLI call fails, report the failure in your own output — "
     "never read loop_engine's source (machine.py, scheduler.py) to reconstruct "
@@ -1607,7 +1608,6 @@ def run_requirement(name, module=None, only_action=None, force=False):
         same_action = 0
         last_action = None
         retries = 0
-        score_resampled = False
         failure_detail = None
         prev_result = None  # previous step's result.md content, fed to next step
         end = "max_steps"
@@ -1806,23 +1806,11 @@ def run_requirement(name, module=None, only_action=None, force=False):
                     continue
                 end = "commit_error"
                 break
-            resampling = action == SCORE and score_resampled
-            if resampling:
-                score_resampled = False
-            if (action == SCORE and not resampling and not score_resampled
-                    and commit.get("status") == READY
-                    and commit.get("next_action") == MAKER_STEP0):
-                mkey = commit.get("module") or module_key
-                sm = StateManager(root)
-                st = sm.load()
-                m = (st.get("modules") or {}).get(mkey) or {}
-                StateManager.set_current(
-                    st, mkey, SCORE, m.get("maker_attempt", 0))
-                sm.save(st)
-                score_resampled = True
+            if action == SCORE and commit.get("score_sample") == 1:
+                retries = 0
                 same_action = 0
-                _log(f"run {name}: SCORE passed first sample; "
-                     f"re-scoring in a fresh session")
+                _log(f"run {name}: SCORE sample 1 validated and staged; "
+                     f"collecting sample 2 in a fresh session")
                 continue
             steps += 1
             retries = 0  # per-step retry counter, sid formula depends on it

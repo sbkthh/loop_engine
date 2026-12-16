@@ -140,6 +140,7 @@ MAX_GRAY_DRAFTS = 100  # per state.json, total draft entries capped (archived tr
 # File names (relative to root dir)
 STATE_FILE = ".loop/state.json"
 RESULT_FILE = ".loop/result.md"
+SCORE_SAMPLE_FILE = ".loop/score-sample.json"
 CONTEXT_FILE = ".loop/context.json"
 
 # Path templates (relative to root dir)

@@ -18,7 +18,7 @@ from constants import (
     ALIGN_DOCS, STATUS_TABLE,
     SCORE_THRESHOLD, MAX_MAKER_ATTEMPTS, MAX_REVIEW_FIX_CYCLES,
     TRACE_RETENTION, AUDIT_RETENTION, SCORE_HISTORY_RETENTION,
-    MAX_GRAY_DRAFTS, RESULT_FILE,
+    MAX_GRAY_DRAFTS, RESULT_FILE, SCORE_SAMPLE_FILE,
     FINAL_TEST_TIMEOUT_SECONDS,
 )
 from state import StateManager
@@ -43,6 +43,7 @@ logger = logging.getLogger("loop")
 
 _SYNCED = "_SYNCED_"
 _GRAY_LIST = "_GRAY_LIST_"
+_SCORE_SAMPLE_PENDING = "_SCORE_SAMPLE_PENDING_"
 
 # Bedrock: "no inconsistency merges". SYNCED may only be reached through a
 # handler that re-verified the CURRENT code (CHECKER, or CODE_REVIEW which is
@@ -454,6 +455,20 @@ class StateMachine:
             self.sm.save(state)
             return {"error": str(e)}
 
+        if next_action == _SCORE_SAMPLE_PENDING:
+            self._trace(state, action, module_key,
+                        "SCORE 采样 1 已校验暂存，等待第 2 次独立采样", "⏳")
+            self.sm.save(state)
+            self._clear_result()
+            return {
+                "action": action,
+                "module": module_key,
+                "result": "sample_staged",
+                "next_action": SCORE,
+                "status": module.get("status"),
+                "score_sample": 1,
+            }
+
         if next_action == _SYNCED and action in CODE_EDIT_ACTIONS:
             # Tripwire: a code edit landed on SYNCED with no CHECKER re-verify
             # in between. Refuse the merge; a non-converging loop goes to a
@@ -525,14 +540,47 @@ class StateMachine:
             "block_reason": module.get("block_reason"),
         }
 
-    def _commit_score(self, state, key, module, text):
+    def _score_sample_path(self):
+        return os.path.join(self.root_dir, SCORE_SAMPLE_FILE)
+
+    def _load_score_sample(self, key, spec_hash):
+        try:
+            with open(self._score_sample_path()) as f:
+                data = json.load(f)
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        if data.get("module") != key or data.get("spec_hash") != spec_hash:
+            return None
+        checked = data.get("checked")
+        if not isinstance(checked, dict):
+            return None
+        if checked.get("structured") and not isinstance(
+                checked.get("verdicts"), dict):
+            return None
+        return checked
+
+    def _save_score_sample(self, key, spec_hash, checked):
+        path = self._score_sample_path()
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump({"module": key, "spec_hash": spec_hash,
+                       "checked": checked}, f, ensure_ascii=False)
+        os.replace(tmp, path)
+
+    def _clear_score_sample(self):
+        try:
+            os.unlink(self._score_sample_path())
+        except OSError:
+            pass
+
+    def _validate_score_sample(self, text, spec_path):
         parsed = parse_score(text)
         if not parsed:
             raise ValueError("Output format error: No SCORE block found")
         if parsed.get("structured"):
-            spec_path = derive_spec_path(
-                module.get("change_id", ""), module.get("module_name", ""),
-                self.root_dir)
             checked = spec_facts.validate_findings(spec_path, parsed)
             if checked["dropped"]:
                 brief = "；".join(
@@ -541,26 +589,53 @@ class StateMachine:
                 raise ValueError(
                     f"Output format error: unverifiable SCORE evidence "
                     f"({len(checked['dropped'])}): {brief}")
-            score = checked["score"]
-            cross = checked["cross_consistency"]
-            detail = checked["cross_consistency_detail"]
-            dims = checked["dimensions"]
+            return checked
+        if parsed.get("score") is None:
+            raise ValueError("SCORE field missing from result")
+        return spec_facts.validate_findings(spec_path, parsed)
+
+    def _commit_score(self, state, key, module, text):
+        spec_path = derive_spec_path(
+            module.get("change_id", ""), module.get("module_name", ""),
+            self.root_dir)
+        sample = self._validate_score_sample(text, spec_path)
+        spec_hash = compute_spec_hash(spec_path) or module.get("spec_hash")
+        staged = self._load_score_sample(key, spec_hash)
+        if (staged is not None
+                and bool(staged.get("structured"))
+                != bool(sample.get("structured"))
+                and sample.get("structured")):
+            # Current sample honours the structured contract; discard a
+            # legacy first sample instead of repairing the good one forever.
+            staged = None
+        if staged is None:
+            self._save_score_sample(key, spec_hash, sample)
+            return _SCORE_SAMPLE_PENDING
+        checked = spec_facts.merge_findings(spec_path, [staged, sample])
+        self._clear_score_sample()
+        score = checked["score"]
+        cross = checked["cross_consistency"]
+        detail = checked["cross_consistency_detail"]
+        dims = checked["dimensions"]
+        if checked.get("structured"):
             module["score_gap_items"] = checked["gap_items"]
             module["cross_contradictions"] = checked["cross_contradictions"]
             module["score_verdicts"] = checked["verdicts"]
             module["score_validation"] = {
                 "validated": True, "dropped": 0,
-                "hard_floor": checked["hard_floor"]}
+                "hard_floor": checked["hard_floor"],
+                "samples": checked.get("sample_count", 2),
+                "sample_scores": checked.get("sample_scores"),
+            }
         else:
-            score = parsed.get("score")
-            cross = parsed.get("cross_consistency")
-            detail = parsed.get("cross_consistency_detail")
-            dims = parsed.get("dimensions")
             module["score_gap_items"] = []
             module["cross_contradictions"] = []
             module["score_verdicts"] = None
             module["score_validation"] = {
-                "validated": False, "dropped": 0, "hard_floor": False}
+                "validated": False, "dropped": 0, "hard_floor": False,
+                "samples": checked.get("sample_count", 2),
+                "sample_scores": checked.get("sample_scores"),
+            }
         if score is None:
             raise ValueError("SCORE field missing from result")
         if cross == "FAIL":
@@ -572,12 +647,12 @@ class StateMachine:
         module["score_dimensions"] = dims if isinstance(dims, dict) else None
         # Hash-pinned cache key + trend history: without the hash a later
         # "why did it drop" is unanswerable (spec diff vs model noise).
-        module["last_score_hash"] = module.get("spec_hash")
+        module["last_score_hash"] = spec_hash
         history = [h for h in (module.get("score_history") or [])
                    if isinstance(h, dict)]
         history.append({
             "ts": datetime.datetime.now().isoformat(timespec="seconds"),
-            "hash": module.get("spec_hash"),
+            "hash": spec_hash,
             "score": score,
             "cross": cross,
             "dims": dims if isinstance(dims, dict) else None,

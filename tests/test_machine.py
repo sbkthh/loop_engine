@@ -382,11 +382,19 @@ class TestMachineFullRoundTrip(unittest.TestCase):
         self._write_result(
             f"---CHECKER_OUTPUT---\n{_checker_consistent_json()}\n---END_CHECKER_OUTPUT---")
 
+    def _commit_score_samples(self, machine, first=None, second=None):
+        first = first if first is not None else _score_json(95, "PASS")
+        second = second if second is not None else first
+        machine.next()
+        self._write_result(first)
+        first_result = machine.commit()
+        machine.next()
+        self._write_result(second)
+        return first_result, machine.commit()
+
     def _drive_to_green(self, machine):
         """Helper: run SCORE + MAKER steps to reach CHECKER."""
-        machine.next()
-        self._write_score()
-        machine.commit()
+        self._commit_score_samples(machine)
         machine.next()
         plan_path = "plans/test-change/test-module-plan.md"
         plan_full = os.path.join(self.root, plan_path)
@@ -406,9 +414,7 @@ class TestMachineFullRoundTrip(unittest.TestCase):
     def _drive_to_step1(self, machine, plan_body):
         """Drive READY module through SCORE + MAKER_STEP0 (with plan evidence
         verified) to MAKER_STEP1_RED, ready for a gap_audit commit."""
-        machine.next()
-        self._write_score()
-        machine.commit()
+        self._commit_score_samples(machine)
         machine.next()
         plan_path = "plans/test-change/test-module-plan.md"
         plan_full = os.path.join(self.root, plan_path)
@@ -448,8 +454,7 @@ class TestMachineFullRoundTrip(unittest.TestCase):
         self.assertEqual(r["action"], "SCORE")
         self.assertEqual(r["module"], self.key)
 
-        self._write_score()
-        r = machine.commit()
+        _, r = self._commit_score_samples(machine)
         self.assertEqual(r["next_action"], "MAKER_STEP0")
 
         r = machine.next()
@@ -941,9 +946,7 @@ class TestMachineFullRoundTrip(unittest.TestCase):
         sm.save(state)
         machine = StateMachine(self.root)
 
-        machine.next()
-        self._write_score()
-        r = machine.commit()
+        _, r = self._commit_score_samples(machine)
         self.assertEqual(r["next_action"], "MAKER_STEP0")
 
         state = sm.load()
@@ -953,9 +956,7 @@ class TestMachineFullRoundTrip(unittest.TestCase):
         self._init_module_ready()
         machine = StateMachine(self.root)
 
-        machine.next()
-        self._write_score(score=75)
-        r = machine.commit()
+        _, r = self._commit_score_samples(machine, _score_json(75, "PASS"))
         self.assertIsNone(r["next_action"])
 
         sm = StateManager(self.root)
@@ -970,9 +971,7 @@ class TestMachineFullRoundTrip(unittest.TestCase):
         self._init_module_ready()
         machine = StateMachine(self.root)
 
-        machine.next()
-        self._write_score(score=95, cross="FAIL")
-        r = machine.commit()
+        _, r = self._commit_score_samples(machine, _score_json(95, "FAIL"))
         self.assertIsNone(r["next_action"])
 
         sm = StateManager(self.root)
@@ -986,10 +985,8 @@ class TestMachineFullRoundTrip(unittest.TestCase):
         self._init_module_ready()
         machine = StateMachine(self.root)
 
-        machine.next()
-        self._write_score(score=95, cross="FAIL",
-                          detail="spec.md:342 依赖 callbackType，:338 未定义")
-        machine.commit()
+        self._commit_score_samples(machine, _score_json(
+            95, "FAIL", "spec.md:342 依赖 callbackType，:338 未定义"))
 
         state = StateManager(self.root).load()
         self.assertEqual(
@@ -1005,9 +1002,7 @@ class TestMachineFullRoundTrip(unittest.TestCase):
         machine = StateMachine(self.root)
 
         for _ in range(SCORE_HISTORY_RETENTION + 2):
-            machine.next()
-            self._write_score(score=75)
-            machine.commit()
+            self._commit_score_samples(machine, _score_json(75, "PASS"))
 
         module = StateManager(self.root).load()["modules"][self.key]
         self.assertEqual(len(module["score_history"]),
@@ -1018,9 +1013,8 @@ class TestMachineFullRoundTrip(unittest.TestCase):
         self._init_module_ready()
         machine = StateMachine(self.root)
 
-        machine.next()
-        self._write_score(score=95, cross="FAIL", detail="a vs b")
-        machine.commit()
+        self._commit_score_samples(
+            machine, _score_json(95, "FAIL", "a vs b"))
 
         module = StateManager(self.root).load()["modules"][self.key]
         entry = module["score_history"][-1]
@@ -1035,21 +1029,164 @@ class TestMachineFullRoundTrip(unittest.TestCase):
         self._init_module_ready()
         machine = StateMachine(self.root)
 
-        machine.next()
-        self._write_score(score=95, cross="PASS")
-        machine.commit()
+        self._commit_score_samples(machine, _score_json(95, "PASS"))
 
         state = StateManager(self.root).load()
         self.assertIsNone(
             state["modules"][self.key]["cross_consistency_detail"])
 
-    def test_structured_score_all_strong_passes_at_100(self):
+    def test_score_stages_first_sample_without_advancing_state(self):
         self._init_module_ready()
         machine = StateMachine(self.root)
 
         machine.next()
         self._write_result(_structured_score_json())
-        r = machine.commit()
+        r1 = machine.commit()
+
+        self.assertEqual(r1["result"], "sample_staged")
+        self.assertEqual(r1["score_sample"], 1)
+        self.assertEqual(r1["next_action"], "SCORE")
+        module = StateManager(self.root).load()["modules"][self.key]
+        self.assertIsNone(module.get("last_score"))
+        self.assertFalse(module.get("score_history"))
+        self.assertEqual(module["status"], READY)
+        self.assertTrue(os.path.exists(os.path.join(
+            self.root, ".loop", "score-sample.json")))
+        with open(self._result_path()) as f:
+            self.assertEqual(f.read(), "")
+
+        r2 = machine.next()
+        self.assertEqual(r2["action"], "SCORE")
+
+    def test_score_merges_two_samples_into_one_history_entry(self):
+        self._init_module_ready()
+        machine = StateMachine(self.root)
+        weak_second = _structured_score_json(gaps={"api_contract": [{
+            "line": 5, "quote": "Create item", "claim": "缺失败响应"}]})
+
+        first, final = self._commit_score_samples(
+            machine, _structured_score_json(), weak_second)
+
+        self.assertEqual(first["score_sample"], 1)
+        self.assertIsNone(final["next_action"])
+        module = StateManager(self.root).load()["modules"][self.key]
+        self.assertEqual(module["last_score"], 85)
+        self.assertEqual(module["status"], NEEDS_REFINEMENT)
+        self.assertEqual(module["score_verdicts"]["api_contract"], "weak")
+        self.assertEqual(len(module["score_gap_items"]), 1)
+        self.assertEqual(module["score_validation"]["samples"], 2)
+        self.assertEqual(module["score_validation"]["sample_scores"], [100, 85])
+        self.assertEqual(len(module["score_history"]), 1)
+        self.assertEqual(module["score_history"][0]["score"], 85)
+        self.assertFalse(os.path.exists(os.path.join(
+            self.root, ".loop", "score-sample.json")))
+
+    def test_score_second_sample_contradiction_overrides_first_pass(self):
+        self._init_module_ready()
+        machine = StateMachine(self.root)
+        contradiction = _structured_score_json(contradictions=[{
+            "lines": [5, 7],
+            "quotes": ["Create item", "item exists"],
+            "detail": "spec.md:5 与 :7 矛盾",
+        }])
+
+        _, final = self._commit_score_samples(
+            machine, _structured_score_json(), contradiction)
+
+        self.assertIsNone(final["next_action"])
+        module = StateManager(self.root).load()["modules"][self.key]
+        self.assertEqual(module["last_score"], 85)
+        self.assertEqual(module["score_cross"], "FAIL")
+        self.assertEqual(module["cross_consistency_detail"],
+                         "spec.md:5 与 :7 矛盾")
+        self.assertEqual(len(module["score_history"]), 1)
+
+    def test_score_invalid_second_sample_keeps_first_staged(self):
+        self._init_module_ready()
+        machine = StateMachine(self.root)
+
+        machine.next()
+        self._write_result(_structured_score_json())
+        self.assertEqual(machine.commit()["score_sample"], 1)
+
+        machine.next()
+        self._write_result(_structured_score_json(gaps={
+            "api_contract": [{
+                "line": 5, "quote": "这句话不在 spec 里",
+                "claim": "编造缺口"}]}))
+        bad = machine.commit()
+        self.assertIn("unverifiable", bad["error"])
+        module = StateManager(self.root).load()["modules"][self.key]
+        self.assertIsNone(module.get("last_score"))
+        self.assertTrue(os.path.exists(os.path.join(
+            self.root, ".loop", "score-sample.json")))
+
+        machine.next()
+        self._write_result(_structured_score_json(gaps={
+            "api_contract": [{
+                "line": 5, "quote": "Create item",
+                "claim": "缺失败响应"}]}))
+        final = machine.commit()
+        self.assertIsNone(final["next_action"])
+        module = StateManager(self.root).load()["modules"][self.key]
+        self.assertEqual(module["last_score"], 85)
+        self.assertEqual(module["score_validation"]["sample_scores"], [100, 85])
+        self.assertEqual(len(module["score_history"]), 1)
+
+    def test_score_spec_change_between_samples_discards_stale_first(self):
+        self._init_module_ready()
+        machine = StateMachine(self.root)
+
+        machine.next()
+        self._write_result(_structured_score_json())
+        self.assertEqual(machine.commit()["score_sample"], 1)
+
+        spec_path = os.path.join(
+            self.root, "openspec/changes/test-change/specs/test-module/spec.md")
+        with open(spec_path, "a") as f:
+            f.write("- **WHEN** edit between samples\n")
+        machine.next()
+        self._write_result(_structured_score_json())
+        restaged = machine.commit()
+        self.assertEqual(restaged["score_sample"], 1)
+        module = StateManager(self.root).load()["modules"][self.key]
+        self.assertIsNone(module.get("last_score"))
+
+        machine.next()
+        self._write_result(_structured_score_json())
+        final = machine.commit()
+        self.assertEqual(final["next_action"], "MAKER_STEP0")
+        module = StateManager(self.root).load()["modules"][self.key]
+        self.assertEqual(module["last_score"], 100)
+
+    def test_score_structured_second_sample_replaces_stale_legacy_first(self):
+        self._init_module_ready()
+        machine = StateMachine(self.root)
+
+        machine.next()
+        self._write_score(score=95, cross="PASS")
+        self.assertEqual(machine.commit()["score_sample"], 1)
+
+        machine.next()
+        self._write_result(_structured_score_json())
+        restaged = machine.commit()
+        self.assertEqual(restaged["score_sample"], 1)
+        module = StateManager(self.root).load()["modules"][self.key]
+        self.assertIsNone(module.get("last_score"))
+
+        machine.next()
+        self._write_result(_structured_score_json())
+        final = machine.commit()
+        self.assertEqual(final["next_action"], "MAKER_STEP0")
+        module = StateManager(self.root).load()["modules"][self.key]
+        self.assertEqual(module["last_score"], 100)
+        self.assertTrue(module["score_validation"]["validated"])
+
+    def test_structured_score_all_strong_passes_at_100(self):
+        self._init_module_ready()
+        machine = StateMachine(self.root)
+
+        _, r = self._commit_score_samples(machine, _structured_score_json())
         self.assertEqual(r["next_action"], "MAKER_STEP0")
 
         module = StateManager(self.root).load()["modules"][self.key]
@@ -1062,13 +1199,12 @@ class TestMachineFullRoundTrip(unittest.TestCase):
     def test_structured_score_adequate_fails(self):
         self._init_module_ready()
         machine = StateMachine(self.root)
-
-        machine.next()
-        self._write_result(_structured_score_json(verdicts={
+        adequate = _structured_score_json(verdicts={
             k: "adequate" for k in (
                 "scenario_coverage", "field_completeness",
-                "api_contract", "exception_coverage")}))
-        r = machine.commit()
+                "api_contract", "exception_coverage")})
+
+        _, r = self._commit_score_samples(machine, adequate)
         self.assertIsNone(r["next_action"])
 
         module = StateManager(self.root).load()["modules"][self.key]
@@ -1078,12 +1214,10 @@ class TestMachineFullRoundTrip(unittest.TestCase):
     def test_structured_score_weak_with_verified_gap_fails(self):
         self._init_module_ready()
         machine = StateMachine(self.root)
+        weak = _structured_score_json(gaps={"scenario_coverage": [
+            {"line": 5, "quote": "Create item", "claim": "缺异常场景"}]})
 
-        machine.next()
-        self._write_result(_structured_score_json(
-            gaps={"scenario_coverage": [
-                {"line": 5, "quote": "Create item", "claim": "缺异常场景"}]}))
-        r = machine.commit()
+        _, r = self._commit_score_samples(machine, weak)
         self.assertIsNone(r["next_action"])
 
         module = StateManager(self.root).load()["modules"][self.key]
@@ -1096,14 +1230,13 @@ class TestMachineFullRoundTrip(unittest.TestCase):
     def test_structured_cross_fail_requires_verified_contradiction(self):
         self._init_module_ready()
         machine = StateMachine(self.root)
-
-        machine.next()
-        self._write_result(_structured_score_json(contradictions=[{
+        contradiction = _structured_score_json(contradictions=[{
             "lines": [5, 7],
             "quotes": ["Create item", "item exists"],
             "detail": "spec.md:5 与 :7 矛盾",
-        }]))
-        r = machine.commit()
+        }])
+
+        _, r = self._commit_score_samples(machine, contradiction)
         self.assertIsNone(r["next_action"])
 
         module = StateManager(self.root).load()["modules"][self.key]
@@ -1138,9 +1271,7 @@ class TestMachineFullRoundTrip(unittest.TestCase):
         self._init_module_ready()
         machine = StateMachine(self.root)
 
-        machine.next()
-        self._write_result(_structured_score_json())
-        r = machine.commit()
+        _, r = self._commit_score_samples(machine, _structured_score_json())
         self.assertIsNone(r["next_action"])
 
         module = StateManager(self.root).load()["modules"][self.key]
@@ -1701,9 +1832,7 @@ class TestMachineFullRoundTrip(unittest.TestCase):
     def test_result_cleared_after_commit(self):
         self._init_module_ready()
         machine = StateMachine(self.root)
-        machine.next()
-        self._write_score()
-        machine.commit()
+        self._commit_score_samples(machine)
         with open(self._result_path()) as f:
             self.assertEqual(f.read(), "")
 
@@ -1997,9 +2126,7 @@ class TestMachineFullRoundTrip(unittest.TestCase):
         by the engine — the audit moved to STEP1's gap_audit check."""
         self._init_module_ready()
         machine = StateMachine(self.root)
-        machine.next()
-        self._write_score()
-        machine.commit()
+        self._commit_score_samples(machine)
         machine.next()
         plan_path = "plans/test-change/test-module-plan.md"
         plan_full = os.path.join(self.root, plan_path)

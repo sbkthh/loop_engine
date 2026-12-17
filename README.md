@@ -100,6 +100,7 @@ uv pip install --python ~/.local/share/loop_engine/venv/bin/python -e ".[dev]"
 - PyPI 直连慢时用镜像，不改任何配置：`UV_DEFAULT_INDEX=https://mirrors.aliyun.com/pypi/simple uv pip install ...`
 - `cryptography` 上限是 `<49`：49+ 在 macOS x86_64 上只发 arm64 wheel，缺 Rust 工具链时会退化成源码构建并失败。
 - 重建后要重启 aibot 才生效：`launchctl kickstart -k gui/$(id -u)/com.loopengine.aibot`
+  （必须走 launchd，不要用 `aibot stop` + `nohup aibot start`，见「aibot 重启与防睡眠」）
 
 ### 换到 pi 后端安装
 
@@ -140,6 +141,8 @@ system prompt」），仓库也不再附带子代理定义。
 **换后端要重启守护进程**：常驻的 feishu / aibot 进程带的是它启动那一刻的 env，改 env 不重启就是旧后端。
 `next` / `run` 由 cron 和 `dispatch` 每次 fork 新进程，改完即生效。重启守护进程是生产动作——先确认没有
 在飞步骤（`ps` 查 `loop_engine run`），并知道飞书那条 WS 长连接断开的几秒内**用户消息不补推**。
+macOS 的 aibot 由 launchd 托管并用 `caffeinate -i` 防止空闲睡眠；重启必须用
+`launchctl kickstart -k gui/$(id -u)/com.loopengine.aibot`，不要用 `aibot stop` + `nohup aibot start`（见「aibot 重启与防睡眠」）。
 
 | 可选 env | 作用 | 默认值 |
 |---|---|---|
@@ -175,6 +178,7 @@ LOOP_ENGINE_PI_E2E=1 python3 -m pytest -s tests/test_pi_e2e.py
 ```bash
 loop_engine aibot stop   # 同一 Bot ID 只允许一条活跃连接
 LOOP_ENGINE_LIVE_SMOKE=1 python3 -m pytest -s tests/test_live_smoke.py
+# 冒烟后恢复：launchctl kickstart -k gui/$(id -u)/com.loopengine.aibot
 ```
 
 探针读取 `~/.qoder/loop_engine/aibot.json` 的凭证真实订阅，要求 `errcode=0`；daemon 的控制端口仍有响应时直接 fail，避免把正在服务的连接踢掉。
@@ -516,8 +520,8 @@ run 结束消息里 **BLOCKED 优先于 NEEDS_REFINEMENT**：只要有一个模�
 
 > **生效方式分两种**：`_score_gap_text` / `_no_advance_reason` 的改动随下一次
 > `loop_engine poll` 或 `run`（都 fork 新进程跑工作树源码）**立即生效**；
-> `score_view` 动作与 LLM 提示词改动在**常驻守护进程**里，需要
-> `loop_engine aibot stop && loop_engine aibot start`（飞书同理）重启才生效。
+> `score_view` 动作与 LLM 提示词改动在**常驻守护进程**里，需要重启才生效：
+> `launchctl kickstart -k gui/$(id -u)/com.loopengine.aibot`（飞书同理，见对应守护进程命令）。
 > 飞书与 aibot 复用同一个 `wecom_server.router.dispatch`，改一处两边同时生效。
 
 ### 最终门禁的超时预算
@@ -934,10 +938,29 @@ loop_engine feishu stop
 loop_engine aibot config          # 交互写入 bot_id / secret / port
 loop_engine aibot config --show
 
-nohup loop_engine aibot start >> ~/.qoder/loop_engine/aibot.log 2>&1 &
+# macOS：重启走 launchd（plist 内用 caffeinate -i 防止锁屏后空闲睡眠）
+launchctl kickstart -k gui/$(id -u)/com.loopengine.aibot
 loop_engine aibot status
 loop_engine aibot stop
 ```
+
+### aibot 重启与防睡眠（macOS）
+
+aibot 由 `~/Library/LaunchAgents/com.loopengine.aibot.plist` 托管，启动命令包了一层
+`/usr/bin/caffeinate -i`，防止机器空闲睡眠导致长连接断开（锁屏后显示器可休眠，系统不睡）。
+
+日常重启/生效必须走 launchd：
+
+```bash
+launchctl kickstart -k gui/$(id -u)/com.loopengine.aibot
+```
+
+**禁止**用 `loop_engine aibot stop` + `nohup loop_engine aibot start &` 来「重启」：`stop` 是正常退出
+（exit 0），`KeepAlive.SuccessfulExit=false` 不会自动拉起；手动 `nohup` 进程没有 `caffeinate`，
+锁屏后系统按 `sleep` 定时器进入空闲睡眠，aibot 长连接随之断掉（日志表现为 `no inbound for 90s`）。
+验证方式：`loop_engine aibot status` 为 `connected=True`，且
+`pmset -g assertions | grep PreventUserIdleSystemSleep` 显示 `1`（由 `caffeinate` 为 aibot 持有）。
+`loop_engine aibot stop` 会故意停掉服务且不自动复活；需要恢复时用上面的 `launchctl kickstart`。
 
 `~/.qoder/loop_engine/aibot.json`（写入后自动 `chmod 600`）：
 

@@ -38,6 +38,7 @@ from parser import (
 import directives
 import report
 import spec_facts
+import decisions
 
 logger = logging.getLogger("loop")
 
@@ -123,7 +124,7 @@ def _is_doc_anchor_drift(desc, dtype=""):
     return bool(_DOC_REF_DRIFT.search(desc)) or "line reference" in (dtype or "")
 
 
-def resolve_gray_draft(sm, draft_id, decision):
+def resolve_gray_draft(sm, draft_id, decision, via=None):
     """Adjudicate one gray-list draft. Returns (changed, message)."""
     import scheduler  # lazy to keep machine importable without the scheduler
     if scheduler.is_locked(sm.root_dir):
@@ -134,8 +135,34 @@ def resolve_gray_draft(sm, draft_id, decision):
         if d.get("id") == draft_id:
             if d.get("status") != "pending":
                 return False, f"草稿 {draft_id} 已裁决（{d['status']}）"
+            now = datetime.datetime.now().astimezone().isoformat(
+                timespec="seconds")
             d["status"] = "accepted" if decision == "accept" else "rejected"
+            d["decided_at"] = now
             sm.save(state)
+            module = (state.get("modules") or {}).get(
+                d.get("module") or "") or {}
+            try:
+                decisions.append(sm.root_dir, {
+                    "ts": now,
+                    "module": d.get("module", ""),
+                    "source": "implementation_discovery",
+                    "type": "other",
+                    "question": d.get("summary", ""),
+                    "options": ["accept", "reject"],
+                    "chosen": d["status"],
+                    "recommendation": "",
+                    "decided_by": "user",
+                    "via": via or "",
+                    "blocking": True,
+                    "status": "decided",
+                    "spec_hash": module.get("spec_hash") or "",
+                    "refs": [f"gray_draft:{draft_id}"],
+                    "note": (f"gray_type={d.get('type_label')}"
+                             if d.get("type_label") else ""),
+                })
+            except Exception as e:
+                logger.warning("决策日志写入失败（不影响裁决）: %s", e)
             label = "接受" if decision == "accept" else "拒绝"
             return True, f"已{label}草稿 {draft_id}"
     return False, f"找不到草稿 {draft_id}"

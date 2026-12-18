@@ -717,8 +717,11 @@ loop_engine set-status --root <path> <module> <status>
 # 添加阻塞项
 loop_engine add-blocker --root <path> <module> <description>
 
-# 解决 DRAFT 决议
+# 解决 DRAFT 决议（同时向 .loop/decisions.jsonl 追加人工决策）
 loop_engine resolve-draft --root <path> <id> accept|reject
+
+# 查看结构化决策日志与统计
+loop_engine decisions --root <path> [--json] [--limit N]
 
 # 审计未申报改动：比对模块声明的 files_created/files_modified 与实际 git 工作区改动
 loop_engine scope-audit --root <path>

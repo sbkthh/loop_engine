@@ -19,6 +19,7 @@ import report
 import registry
 import scheduler
 import scope_audit
+import decisions
 from wecom_server.wecom_api import md_bold
 
 
@@ -195,10 +196,41 @@ def _record_module_to_project(root, module_key, paths):
 def cmd_resolve_draft(args):
     from machine import resolve_gray_draft
     ok, msg = resolve_gray_draft(StateManager(args.root), args.id,
-                                 args.decision)
+                                 args.decision, via="cli")
     print(msg)
     if not ok:
         sys.exit(1)
+
+
+def cmd_decisions(args):
+    root = os.path.abspath(args.root)
+    records = decisions.load(root)
+    summary = decisions.summarize(records)
+    limit = getattr(args, "limit", 20)
+    shown = records if limit <= 0 else records[-limit:]
+    if getattr(args, "json", False):
+        print(json.dumps({"root": root, "stats": summary,
+                          "decisions": shown},
+                         indent=2, ensure_ascii=False))
+        return
+    print(f"Root: {root}")
+    print(f"Decisions: {summary['total']}")
+    print(f"Blocking: {summary['blocking']}, "
+          f"non-blocking: {summary['non_blocking']}")
+    for label, key in (("source", "by_source"), ("type", "by_type"),
+                       ("status", "by_status"), ("via", "by_via")):
+        items = ", ".join(f"{k}={v}" for k, v in summary[key].items())
+        print(f"By {label}: {items or 'none'}")
+    if shown:
+        print()
+        for rec in shown:
+            blocking = "blocking" if rec.get("blocking") else "non-blocking"
+            print(f"- {rec.get('id', '?')} [{rec.get('ts', '')}] "
+                  f"{rec.get('source', '')}/{rec.get('type', '')} "
+                  f"{rec.get('status', '')} {blocking} "
+                  f"chosen={rec.get('chosen', '')}")
+            if rec.get("question"):
+                print(f"  {rec['question']}")
 
 
 def _load_context_file(path):
@@ -1407,6 +1439,13 @@ def main():
     p.add_argument("id", type=int)
     p.add_argument("decision", choices=["accept", "reject"])
     p.set_defaults(func=cmd_resolve_draft)
+
+    p = sub.add_parser("decisions", parents=[common],
+                       help="Show structured decision log and stats")
+    p.add_argument("--json", action="store_true", help="Print JSON")
+    p.add_argument("--limit", type=int, default=20,
+                   help="Show last N decisions (0 = all)")
+    p.set_defaults(func=cmd_decisions)
 
     p = sub.add_parser("setup", parents=[common],
                        help="Create requirement: worktrees, init, register")

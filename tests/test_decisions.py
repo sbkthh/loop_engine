@@ -251,5 +251,73 @@ class TestDecisionsCli(unittest.TestCase):
         self.assertIn("d-0001", out)
 
 
+class TestDecisionAddCli(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _run(self, argv, stdin_text=None):
+        import cli
+        buf = io.StringIO()
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(sys, "argv", argv))
+            stack.enter_context(contextlib.redirect_stdout(buf))
+            if stdin_text is not None:
+                stack.enter_context(mock.patch.object(
+                    sys, "stdin", io.StringIO(stdin_text)))
+            cli.main()
+        return buf.getvalue()
+
+    def test_add_from_json(self):
+        entry = {"module": "c/mod", "source": "ai_elicited",
+                 "type": "business_rule", "question": "超收是否允许？",
+                 "options": ["允许", "不允许"], "chosen": "不允许",
+                 "via": "cli"}
+        out = self._run(["loop_engine", "decision-add", "--root", self.root,
+                         "--json", json.dumps(entry, ensure_ascii=False)])
+        saved = json.loads(out)
+        self.assertIsInstance(saved, list)
+        self.assertEqual(saved[0]["id"], "d-0001")
+        self.assertEqual(saved[0]["chosen"], "不允许")
+        self.assertEqual(decisions.load(self.root)[0]["source"],
+                         "ai_elicited")
+
+    def test_add_from_file_list_and_stdin(self):
+        path = os.path.join(self.root, "batch.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump([
+                {"source": "ai_elicited", "question": "Q1", "chosen": "A"},
+                {"source": "ai_assumption", "status": "assumed",
+                 "question": "Q2", "chosen": "B"},
+            ], f, ensure_ascii=False)
+        out = self._run(["loop_engine", "decision-add", "--root", self.root,
+                         "--file", path])
+        saved = json.loads(out)
+        self.assertEqual([r["id"] for r in saved], ["d-0001", "d-0002"])
+        self.assertEqual(saved[1]["status"], "assumed")
+
+        out = self._run(
+            ["loop_engine", "decision-add", "--root", self.root, "--stdin"],
+            stdin_text=json.dumps({"source": "user_initiated",
+                                   "question": "Q3", "chosen": "C"}))
+        self.assertEqual(json.loads(out)[0]["id"], "d-0003")
+        self.assertEqual(len(decisions.load(self.root)), 3)
+
+    def test_add_invalid_entry_exits_without_writing(self):
+        import cli
+        with mock.patch.object(sys, "argv", [
+                "loop_engine", "decision-add", "--root", self.root,
+                "--json", json.dumps({"source": "guess", "chosen": "A"})]), \
+                contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as ctx:
+                cli.main()
+        self.assertEqual(ctx.exception.code, 1)
+        self.assertEqual(decisions.load(self.root), [])
+
+
 if __name__ == "__main__":
     unittest.main()

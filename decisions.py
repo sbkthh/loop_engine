@@ -67,19 +67,30 @@ def load(root):
     return records
 
 
-def append(root, entry):
+def _check_entry(entry):
     if not isinstance(entry, dict):
         raise ValueError("decision entry must be a dict")
-    rec = dict(entry)
-    source = rec.get("source")
+    source = entry.get("source")
     if source not in SOURCES:
         raise ValueError(f"invalid decision source: {source!r}")
-    dtype = rec.get("type", "other")
+    dtype = entry.get("type", "other")
     if dtype not in TYPES:
         raise ValueError(f"invalid decision type: {dtype!r}")
-    status = rec.get("status", "decided")
+    status = entry.get("status", "decided")
     if status not in STATUSES:
         raise ValueError(f"invalid decision status: {status!r}")
+
+
+def validate(entry):
+    _check_entry(entry)
+
+
+def append(root, entry):
+    _check_entry(entry)
+    rec = dict(entry)
+    source = rec.get("source")
+    dtype = rec.get("type", "other")
+    status = rec.get("status", "decided")
 
     existing = load(root)
     if not rec.get("id"):

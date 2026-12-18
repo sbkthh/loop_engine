@@ -233,6 +233,32 @@ def cmd_decisions(args):
                 print(f"  {rec['question']}")
 
 
+def cmd_decision_add(args):
+    try:
+        if args.file:
+            with open(args.file, encoding="utf-8") as f:
+                raw = json.load(f)
+        elif args.json_text is not None:
+            raw = json.loads(args.json_text)
+        else:
+            raw = json.load(sys.stdin)
+        entries = raw if isinstance(raw, list) else [raw]
+        if not entries:
+            raise ValueError("no decision entries")
+        for entry in entries:
+            decisions.validate(entry)
+        saved = []
+        for entry in entries:
+            rec = dict(entry)
+            if getattr(args, "via", None):
+                rec["via"] = args.via
+            saved.append(decisions.append(args.root, rec))
+    except (OSError, ValueError) as e:
+        print(f"记录决策失败: {e}", file=sys.stderr)
+        sys.exit(1)
+    print(json.dumps(saved, indent=2, ensure_ascii=False))
+
+
 def _load_context_file(path):
     """Load environment context JSON file. Returns dict or None."""
     if not path:
@@ -1446,6 +1472,18 @@ def main():
     p.add_argument("--limit", type=int, default=20,
                    help="Show last N decisions (0 = all)")
     p.set_defaults(func=cmd_decisions)
+
+    p = sub.add_parser("decision-add", parents=[common],
+                       help="Append structured decision(s) to decisions.jsonl")
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument("--json", dest="json_text",
+                        help="Decision JSON object or array")
+    source.add_argument("--file", help="Path to JSON file")
+    source.add_argument("--stdin", action="store_true",
+                        help="Read JSON from stdin")
+    p.add_argument("--via", default=None,
+                   help="Decision channel (e.g. cli, wecom)")
+    p.set_defaults(func=cmd_decision_add)
 
     p = sub.add_parser("setup", parents=[common],
                        help="Create requirement: worktrees, init, register")

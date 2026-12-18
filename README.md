@@ -723,6 +723,9 @@ loop_engine resolve-draft --root <path> <id> accept|reject
 # 查看结构化决策日志与统计
 loop_engine decisions --root <path> [--json] [--limit N]
 
+# 追加决策/假设（供 grill-me / prd-to-spec 使用）
+loop_engine decision-add --root <path> --json '<json>' | --file <file> | --stdin [--via cli|wecom]
+
 # 审计未申报改动：比对模块声明的 files_created/files_modified 与实际 git 工作区改动
 loop_engine scope-audit --root <path>
 

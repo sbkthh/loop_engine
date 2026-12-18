@@ -33,12 +33,14 @@ When creating or modifying spec files:
 0. Domain main-spec baseline (inheritance): before authoring a module's spec, check `<需求根的父目录>/openspec/specs/<module>/spec.md` — a main spec deposited there by a CLOSED requirement. If it exists, copy its content into this change's `specs/<module>/spec.md` as the editing baseline, then evolve it per the PRD (SCORE judges the evolved content; do not restart from a blank page for a module the system already has).
 1. Read `../spec-session/SKILL.md` relative to this SKILL.md's directory (not the process cwd) and follow its workflow
 2. PRD bootstrap (no OpenSpec artifacts yet, user says "生成 spec" / "按 PRD 初始化"):
+   - Follow `../prd-to-spec/SKILL.md` for the full flow: bounded recon and `.loop/spec-intake.md` first, then draft artifacts, then deterministic audit and decision packet
    - Run `loop_engine requirement-list` to get the root
    - Run `openspec new change <change_id>` in the root
    - Run `openspec status --change <change_id> --json` and `openspec instructions <id> --change <change_id> --json` for each artifact
    - Write proposal/design/specs/tasks from `.loop/prd_summary.json`
+   - Do not finalize past blocking decisions; use `loop_engine decision-add` for explicit decisions/assumptions
 3. After editing a spec, append __JSON_ACTION__ `{"action":"spec_result","requirement":"<name>","module":"<change_id>/<module_name>"}` with BOTH requirement and module fields
-4. Always run the grilling/grill-me skill first (every spec change): interview the user one question at a time
+4. Always run the grilling/grill-me skill first (every spec change): follow `../grill-me/SKILL.md`; CLI uses a batch decision packet, WeCom asks one highest-priority blocking question per turn; write/update `.loop/spec-intake.md` and get explicit confirmation before editing spec.md
 5. `openspec-new-change` / `openspec-propose` create a NEW change only — edit existing specs by modifying spec.md in place
 
 ## Module–Repo Binding
